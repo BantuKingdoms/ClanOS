@@ -1,0 +1,64 @@
+# Komponent: tryb ratunkowy
+
+| | |
+|---|---|
+| **Status** | PRZETESTOWANE w QEMU (`test-ratunek.sh`) |
+| **Pliki** | `scripts/zbuduj-usb.sh` (`grub.cfg`), `src/nadzorca/ratunek.c`, `src/logowanie/ratunek.c`, `src/instalator/raport.c`, `src/nadzorca/logi.c` (log w pamięci), `src/wspolne/c1_uklad.c` (zmienne grubenv) |
+| **Decyzje** | ADR 0058 (D2: poprzednia wersja i raport; D3: A — klawisz i samo po dwóch nieudanych startach) |
+
+## Cel
+Gdy C1 nie wstaje albo coś się zepsuło: uruchomić poprzednią wersję i zapisać raport na pendrive, który właściciel
+zabierze do innego komputera. Dane właściciela nie są przy tym otwierane.
+
+## Jak się wchodzi
+- **Esc** w ciągu 1 s po ekranie startowym → menu GRUB-a (tekst firmware, bez polskich liter): „Clan C1”, „Clan C1 - tryb
+  ratunkowy / rescue mode (raport, poprzednia wersja / report, previous version)”, „Clan C1 - poprzednia wersja / previous
+  version (X)”. GRUB nie zna ustawień, więc mówi w obu językach naraz; ekran ratunkowy — już w języku z grubenv (ADR 0100).
+- **Samo:** GRUB liczy starty potwierdzonego miejsca w grubenv (`c1_licznik`: 1, 2); nadzorca zeruje licznik, gdy ekran
+  pokaże pierwszy obraz. Po dwóch startach bez obrazu trzeci pokazuje to samo menu z trybem ratunkowym jako domyślnym
+  i wybiera go sam po 10 s.
+- Tryb ratunkowy to ten sam `c1.efi`: GRUB zapisuje `c1_tryb=r`, nadzorca czyta je przed pierwszą usługą z C1-EFI, z
+  którego wystartował (miejsce z tym samym wydaniem; dysk albo pendrive).
+
+## Granica zaufania
+grubenv to bajty z dysku (czyta je czysty `c1_grubenv_czytaj` — tylko nasze zmienne i ich litery). Pendrive na raport to
+obce bajty: zapisuje go program zapisujący w klatce (UID 105), a wolumin znajduje czytnik FAT czytnika — każda liczba
+sprawdzona, katalog czytany do limitu (`test_raport`, `fuzz_raport`). Ekran ratunkowy wysyła tylko trzy prośby
+(`OCHRONA` a = `NORMALNIE`, `POPRZEDNIA`, `RAPORT`); nadzorca przyjmuje je tylko od UID ekranu hasła i tylko w trybie
+ratunkowym.
+
+## Uprawnienia
+Bez nowych: ekran ratunkowy to program ekranu hasła (`logowanie`, UID 104, ta sama klatka) z argumentem `--ratunek`;
+raport pisze program zapisujący (`instalator`, UID 105, `pread64`/`pwrite64`/`fdatasync`) z dwoma deskryptorami od
+nadzorcy: memfd z raportem (fd 4) i cały pendrive (fd 5, `O_EXCL`).
+
+## Wejścia i wyjścia
+- grubenv C1-EFI: GRUB pisze `c1_start`, `c1_nowy`, `c1_proba`, `c1_licznik`, `c1_tryb`; nadzorca: `c1_licznik` na pusty
+  (pierwszy obraz, „Uruchom C1 normalnie”), `c1_nowy` na drugie miejsce („Uruchom poprzednią wersję”).
+- Ekran ratunkowy: fd 4 prośby (`OCHRONA`, `WYLACZ`), fd 5 stan (`OCHRONA` a = `RATUNEK`: ta wersja, wersja drugiego
+  miejsca, `C1_RAP_*` i numer pliku albo błąd). Log: „ekran ratunkowy: <przycisk> x,y; …” (położenia dla testów),
+  „ekran ratunkowy: zapisz raport”, „… raport zapisany”.
+- Tryb ratunkowy nie montuje `sterowniki.img`: `ladowacz` zapisuje `kernel.modules_disabled=1` i kończy pracę,
+  a system działa na sterownikach wbudowanych w `c1.efi` (ADR 0134).
+- Raport (`C1RAPORT.TXT`, do 64 KiB, UTF-8, CRLF; od 0.13.0 krok 4 w `src/nadzorca/raport.c` — ten sam z Ustawień →
+  Informacje, ADR 0059): „Clan C1: raport”, wersja, tryb („ratunkowy” albo „zwykły start”), czas UTC, nośnik startu,
+  miejsca A/B, grubenv, TPM, dyski, sekcja „Moduły jądra” (w trybie ratunkowym `Moduły jądra (0)`), ostatnie wiersze
+  logu tego startu od nadzorcy (ten sam tekst, co konsola — niezmiennik 8; wydanie nie ma już konsoli na porcie
+  szeregowym, więc to jego jedyny log). Zdania o stanie raportu: `c1_raport_opis`.
+- Program zapisujący: `INST_ZADANIE` a = `C1_INST_RAPORT`, c = bajty raportu; `INST_GOTOWE` b = numer pliku (0 —
+  `C1RAPORT.TXT`, 1…9 — `C1RAPORn.TXT`); błędy: `C1_INST_BLAD_FAT` (nie FAT16/FAT32), `C1_INST_BLAD_MALY` (brak miejsca,
+  pełny katalog, dziesięć raportów), `C1_INST_BLAD_ZAPIS`.
+
+## Obsługa błędów
+Bez pendrive'a — „Nie widzę pendrive'a. Włóż pendrive (FAT32)…”; zły system plików, brak miejsca, błąd zapisu — zdanie
+na ekranie, nic nie zapisane (kolejność zapisu: dane, FAT, wpis katalogu). Program zapisujący kończy się bez wyniku —
+„Nie udało się zapisać raportu”.
+
+## Testy
+| Test | Rodzaj |
+|---|---|
+| `test-ratunek.sh`: dwa starty przerwane przed obrazem → tryb ratunkowy z menu GRUB-a, ekran ratunkowy (zrzut), raport na pendrive FAT32 (na hoście: `mtype`, `fsck.fat`, sekcja `Moduły jądra (0)`), „Uruchom poprzednią wersję” → miejsce B wystartowało i jest potwierdzone, grubenv na końcu; NEGATYWNE: w trybie ratunkowym bez `sterowniki.img` (`modules_disabled=1`), ani skarbiec, ani pulpit, ani sieć | funkcjonalny + negatywny |
+| `test_raport` + `obrazy_raport.sh`: FAT32 w MBR (z plikiem usuniętym w katalogu), FAT16; NEGATYWNE: FAT12, pełny pendrive, 0 i 64 KiB + 1 B, jedenasty raport, wyjęcie w trakcie danych — nic nie nazwane; inne pliki nietknięte | funkcjonalny + negatywny |
+| `fuzz_raport` (dowolne bajty jako pendrive) | negatywny |
+| `test_uklad`: `c1_licznik`, `c1_tryb` (bajty jak `grub-editenv`, złe litery odrzucone) | funkcjonalny + negatywny |
+| `test_komunikat`: `OCHRONA` (`RATUNEK`, `NORMALNIE`, `POPRZEDNIA`, `RAPORT`), `INST_ZADANIE` z raportem, `INST_GOTOWE` z numerem pliku | negatywny |

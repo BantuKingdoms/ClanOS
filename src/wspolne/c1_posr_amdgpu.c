@@ -1,0 +1,268 @@
+/* C1 — the checks of the requests of the graphics broker for an amdgpu card (0.14.8 step 5, ADR 0079; the rules and the
+ * layouts: c1_posr_amdgpu.h). Pure: no card — test_posrednik_amdgpu and fuzz_posrednik_amdgpu run it on the host (ASan/UBSan).
+ * Every field is read with memcpy out of the broker's copy of the stream (no alignment assumed: Mesa packs the chunks
+ * of a submission one after another). */
+#include "c1_posr_amdgpu.h"
+
+#include <string.h>
+
+_Static_assert(sizeof(struct c1_posr_amd_wspolna) == 88, "amdvgpu_shmem");
+_Static_assert(sizeof(struct c1_posr_amd_info) == 32, "drm_amdgpu_info");
+_Static_assert(sizeof(struct c1_posr_amd_query_info) == 48, "amdgpu_ccmd_query_info_req");
+_Static_assert(sizeof(struct c1_posr_amd_gem_new) == 56 && offsetof(struct c1_posr_amd_gem_new, preferred_heap) == 40,
+               "amdgpu_ccmd_gem_new_req");
+_Static_assert(sizeof(struct c1_posr_amd_va_op) == 64 && offsetof(struct c1_posr_amd_va_op, res_id) == 56,
+               "amdgpu_ccmd_bo_va_op_req");
+_Static_assert(sizeof(struct c1_posr_amd_cs_submit) == 32 && sizeof(struct c1_posr_amd_opis) == 8, "cs_submit_req");
+_Static_assert(sizeof(struct c1_posr_amd_set_metadata) == 40, "amdgpu_ccmd_set_metadata_req");
+_Static_assert(sizeof(struct c1_posr_amd_bo_query_info) == 24 && sizeof(struct c1_posr_amd_create_ctx) == 24,
+               "bo_query_info_req, create_ctx_req");
+_Static_assert(sizeof(struct c1_posr_amd_ib) == 32 && sizeof(struct c1_posr_amd_zaleznosc) == 24 &&
+                   sizeof(struct c1_posr_amd_plot) == 8 && sizeof(struct c1_posr_amd_bo) == 8,
+               "chunks: ib, dep, fence, bo_list_entry");
+
+#define X_SPR(n, nr, stala, zmienna, odp) \
+    _Static_assert(nr >= 1 && nr <= C1_POSR_AMD_PROSBY_MAKS, #n ": numer poza 1..MAKS");
+C1_POSR_AMD_PROSBY(X_SPR)
+#undef X_SPR
+static const struct c1_posr_wiersz wiersze[C1_POSR_AMD_PROSBY_MAKS + 1] = {
+#define X_W(n, nr, stala_, zmienna_, odp_) [nr] = { stala_, zmienna_, odp_ },
+    C1_POSR_AMD_PROSBY(X_W)
+#undef X_W
+};
+_Static_assert(sizeof(struct c1_posr_amd_query_info) == 48 && sizeof(struct c1_posr_amd_gem_new) == 56 &&
+                   sizeof(struct c1_posr_amd_va_op) == 64 && sizeof(struct c1_posr_amd_set_metadata) == 40,
+               "C1_POSR_AMD_PROSBY: części stałe próśb");
+
+static int potega2(uint64_t v)
+{
+    return v != 0 && (v & (v - 1)) == 0;
+}
+
+#define OK(w) ((w) ? 0 : C1_POSR_BLAD_POLE)
+
+static int zapytanie_znane(uint32_t q)
+{
+    switch (q) {
+#define X_Z(n, nr) case nr:
+        C1_POSR_AMD_ZAPYTANIA(X_Z)
+#undef X_Z
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+int c1_posr_amd_argumenty(uint32_t q)
+{
+    return q == C1_POSR_AMD_INFO_HW_IP_INFO || q == C1_POSR_AMD_INFO_HW_IP_COUNT || q == C1_POSR_AMD_INFO_FW_VERSION ||
+           q == C1_POSR_AMD_INFO_READ_MMR_REG || q == C1_POSR_AMD_INFO_VIDEO_CAPS;
+}
+
+/* QUERY_INFO: one query of the list, its arguments (the union) only where the query reads them — elsewhere the union is
+ * not looked at (Mesa leaves it unset for DEV_INFO) and the broker passes zeros. */
+static int sprawdz_query(const uint8_t *p, struct c1_posr_prosba_ok *ok)
+{
+    struct c1_posr_amd_query_info q;
+    const uint32_t *a = q.info.arg;
+    int w;
+    memcpy(&q, p, sizeof q);
+    if (!zapytanie_znane(q.info.query))
+        return C1_POSR_BLAD_PROSBA;
+    if (q.info.return_size < 1 || q.info.return_size > C1_POSR_AMD_QUERY_MAKS)
+        return C1_POSR_BLAD_POLE;
+    switch (q.info.query) {
+    case C1_POSR_AMD_INFO_HW_IP_INFO:
+    case C1_POSR_AMD_INFO_HW_IP_COUNT:
+        w = a[0] <= C1_POSR_AMD_HW_IP_MAKS && a[1] <= C1_POSR_AMD_INSTANCJA_MAKS;
+        break;
+    case C1_POSR_AMD_INFO_FW_VERSION:
+        w = a[0] >= 1 && a[0] <= C1_POSR_AMD_FW_MAKS && a[1] <= C1_POSR_AMD_INSTANCJA_MAKS &&
+            a[2] <= C1_POSR_AMD_INSTANCJA_MAKS;
+        break;
+    case C1_POSR_AMD_INFO_READ_MMR_REG: /* the registers: the kernel's own allow list (amdgpu_kms.c, *_read_register) */
+        w = a[1] >= 1 && a[1] <= C1_POSR_AMD_MMR_MAKS && a[3] == 0 && q.info.return_size == a[1] * 4u;
+        break;
+    case C1_POSR_AMD_INFO_VIDEO_CAPS:
+        w = a[0] <= C1_POSR_AMD_SKRZYNIA_MAKS;
+        break;
+    default:
+        w = 1;
+        break;
+    }
+    ok->odp += q.info.return_size;
+    return OK(w);
+}
+
+/* GEM_NEW: a buffer in VRAM and / or GTT (or a few units of OA), the listed flags, a sensible alignment. */
+static int sprawdz_gem(const uint8_t *p)
+{
+    struct c1_posr_amd_gem_new g;
+    memcpy(&g, p, sizeof g);
+    if (g.blob_id < 1 || g.blob_id > UINT32_MAX)
+        return C1_POSR_BLAD_ZASOB;
+    if (g.pad != 0 || (g.flags & ~(uint64_t)C1_POSR_AMD_GEM_FLAGI) != 0 || g.alloc_size < 1 ||
+        g.alloc_size > C1_POSR_BUFOR_MAKS)
+        return C1_POSR_BLAD_POLE;
+    if (g.phys_alignment != 0 && (!potega2(g.phys_alignment) || g.phys_alignment > C1_POSR_AMD_WYROWNANIE_MAKS))
+        return C1_POSR_BLAD_POLE;
+    if (g.preferred_heap == C1_POSR_AMD_DOMENA_OA)
+        return OK(g.alloc_size <= C1_POSR_AMD_OA_MAKS);
+    return OK(g.preferred_heap != 0 && (g.preferred_heap & ~(uint32_t)C1_POSR_AMD_DOMENY) == 0);
+}
+
+/* BO_VA_OP: whole pages; a buffer of the zone, or — "sparse" — none (res_id 0: the PRT pages of a sparse texture). */
+static int sprawdz_va(const uint8_t *p)
+{
+    struct c1_posr_amd_va_op v;
+    memcpy(&v, p, sizeof v);
+    if (v.flags2 & ~(uint64_t)C1_POSR_AMD_VA_RZADKI)
+        return C1_POSR_BLAD_POLE;
+    if (v.flags2 ? v.res_id != 0 : !c1_posr_res_dobry(v.res_id))
+        return C1_POSR_BLAD_ZASOB;
+    return OK(v.op >= C1_POSR_AMD_VA_MAP && v.op <= C1_POSR_AMD_VA_REPLACE &&
+              (v.flags & ~(uint64_t)C1_POSR_AMD_VA_FLAGI) == 0 && v.va % C1_POSR_AMD_STRONA == 0 &&
+              v.offset % C1_POSR_AMD_STRONA == 0 && v.vm_map_size % C1_POSR_AMD_STRONA == 0 && v.vm_map_size != 0);
+}
+
+/* How many of each came before in a submission (the limits are of the whole submission — the broker builds them in fixed
+ * arrays). */
+struct ile {
+    uint32_t bo, ib, zal, plot;
+};
+
+/* One chunk of a submission (its bytes at `c`, `dl` of them). */
+static int sprawdz_kawalek(uint16_t id, const uint8_t *c, uint32_t dl, struct ile *n)
+{
+    switch (id) {
+    case C1_POSR_AMD_CHUNK_IB: {
+        struct c1_posr_amd_ib b;
+        if (dl != sizeof b || ++n->ib > C1_POSR_AMD_IB_MAKS)
+            return dl != sizeof b ? C1_POSR_BLAD_FORMAT : C1_POSR_BLAD_LIMIT;
+        memcpy(&b, c, sizeof b); /* _pad: not read (the broker passes 0) */
+        return OK(b.ip_type < 32 && (C1_POSR_AMD_IP_DOZWOLONE >> b.ip_type & 1) && b.ip_instance == 0 && b.ring < 32 &&
+                  b.ib_bytes != 0 && (b.flags & ~(uint32_t)C1_POSR_AMD_IB_FLAGI) == 0);
+    }
+    case C1_POSR_AMD_CHUNK_BO: /* 0.16.5 (the GPU report): empty too — radeonsi sends it so when all its buffers are
+                                * the context's own (VM_ALWAYS_VALID); virglrenderer passes it on the same */
+        if (dl % sizeof(struct c1_posr_amd_bo) != 0 || ++n->bo > 1)
+            return dl % sizeof(struct c1_posr_amd_bo) != 0 ? C1_POSR_BLAD_FORMAT : C1_POSR_BLAD_POLE;
+        if (dl / sizeof(struct c1_posr_amd_bo) > C1_POSR_EXEC_BUFORY_MAKS)
+            return C1_POSR_BLAD_LIMIT;
+        for (uint32_t o = 0; o < dl; o += sizeof(struct c1_posr_amd_bo)) {
+            if (!c1_posr_res_dobry(c1_posr_u32(c, o)))
+                return C1_POSR_BLAD_ZASOB;
+            if (c1_posr_u32(c, o + 4) > C1_POSR_AMD_BO_PRIORYTET_MAKS)
+                return C1_POSR_BLAD_POLE;
+        }
+        return 0;
+    case C1_POSR_AMD_CHUNK_FENCE:
+        if (dl != sizeof(struct c1_posr_amd_plot))
+            return C1_POSR_BLAD_FORMAT;
+        if (++n->plot > 1) /* 0.20.0 (the GPU report, G4): the broker keeps one user fence per submission */
+            return C1_POSR_BLAD_POLE;
+        return !c1_posr_res_dobry(c1_posr_u32(c, 0)) ? C1_POSR_BLAD_ZASOB : OK(c1_posr_u32(c, 4) % 8 == 0);
+    case C1_POSR_AMD_CHUNK_ZALEZNOSCI:
+        if (dl == 0 || dl % sizeof(struct c1_posr_amd_zaleznosc) != 0)
+            return C1_POSR_BLAD_FORMAT;
+        n->zal += dl / (uint32_t)sizeof(struct c1_posr_amd_zaleznosc);
+        if (n->zal > C1_POSR_AMD_ZALEZNOSCI_MAKS)
+            return C1_POSR_BLAD_LIMIT;
+        for (uint32_t o = 0; o < dl; o += sizeof(struct c1_posr_amd_zaleznosc))
+            if (c1_posr_u32(c, o) > C1_POSR_AMD_HW_IP_MAKS || c1_posr_u32(c, o + 4) > C1_POSR_AMD_INSTANCJA_MAKS || c1_posr_u32(c, o + 8) >= 32)
+                return C1_POSR_BLAD_POLE;
+        return 0; /* the context and the sequence number: the kernel looks them up in this file's contexts only */
+    default: /* the guest's syncobjs (4, 5, 7, 8 — pointers into its kernel) and everything else: never */
+        return C1_POSR_BLAD_POLE;
+    }
+}
+
+/* CS_SUBMIT: the descriptors, then every chunk inside the request; at least one IB. */
+static int sprawdz_cs(const uint8_t *p, uint32_t len)
+{
+    struct c1_posr_amd_cs_submit s;
+    struct ile n = { 0, 0, 0, 0 };
+    uint32_t opisy;
+    memcpy(&s, p, sizeof s);
+    if (s.pad != 0 || s.ring_idx < 1 || s.ring_idx > C1_POSR_AMD_PIERSCIEN_MAKS || s.num_chunks < 1 ||
+        s.num_chunks > C1_POSR_AMD_KAWALKI_MAKS)
+        return C1_POSR_BLAD_POLE;
+    opisy = (uint32_t)sizeof s + s.num_chunks * (uint32_t)sizeof(struct c1_posr_amd_opis);
+    if (opisy > len)
+        return C1_POSR_BLAD_FORMAT;
+    for (uint32_t i = 0; i < s.num_chunks; i++) {
+        struct c1_posr_amd_opis d;
+        uint64_t od, dl;
+        int r;
+        memcpy(&d, p + sizeof s + i * sizeof d, sizeof d);
+        od = (uint64_t)opisy + d.offset;
+        dl = (uint64_t)d.length_dw * 4;
+        if (od > len || dl > len - od)
+            return C1_POSR_BLAD_FORMAT;
+        r = sprawdz_kawalek(d.chunk_id, p + od, (uint32_t)dl, &n);
+        if (r != 0)
+            return r;
+    }
+    return OK(n.ib >= 1);
+}
+
+/* SET_METADATA: the metadata inside the request (Mesa rounds the request up to 8 bytes). */
+static int sprawdz_metadane(const uint8_t *p, uint32_t len)
+{
+    struct c1_posr_amd_set_metadata m;
+    memcpy(&m, p, sizeof m);
+    if (!c1_posr_res_dobry(m.res_id))
+        return C1_POSR_BLAD_ZASOB;
+    if (m.size_metadata > C1_POSR_AMD_METADANE_MAKS || m.size_metadata % 4 != 0)
+        return C1_POSR_BLAD_POLE;
+    return m.size_metadata > len - sizeof m || len - sizeof m - m.size_metadata >= 8 ? C1_POSR_BLAD_FORMAT : 0;
+}
+
+static int sprawdz_ctx(const uint8_t *p)
+{
+    struct c1_posr_amd_create_ctx c;
+    memcpy(&c, p, sizeof c);
+    if (c.flags & ~(uint32_t)C1_POSR_AMD_CTX_KONIEC)
+        return C1_POSR_BLAD_POLE;
+    if (c.flags & C1_POSR_AMD_CTX_KONIEC) /* the context's id: the broker knows its own */
+        return OK(c.priority_id >= 1);
+    return OK(c.priority_id >= C1_POSR_AMD_PRIORYTET_MIN && c.priority_id <= 0);
+}
+
+static int sprawdz_pola(uint32_t cmd, const uint8_t *p, uint32_t len, struct c1_posr_prosba_ok *ok)
+{
+    switch (cmd) {
+    case C1_POSR_AMD_QUERY_INFO:
+        return sprawdz_query(p, ok);
+    case C1_POSR_AMD_GEM_NEW:
+        return sprawdz_gem(p);
+    case C1_POSR_AMD_BO_VA_OP:
+        return sprawdz_va(p);
+    case C1_POSR_AMD_CS_SUBMIT:
+        return sprawdz_cs(p, len);
+    case C1_POSR_AMD_SET_METADATA:
+        return sprawdz_metadane(p, len);
+    case C1_POSR_AMD_BO_QUERY_INFO:
+        return !c1_posr_res_dobry(c1_posr_u32(p, 16)) ? C1_POSR_BLAD_ZASOB : OK(c1_posr_u32(p, 20) == 0);
+    default: /* CREATE_CTX */
+        return sprawdz_ctx(p);
+    }
+}
+
+int c1_posr_amd_sprawdz(const uint8_t *p, size_t n, uint32_t odp_miejsce, struct c1_posr_prosba_ok *ok)
+{
+    return c1_posr_sprawdz(wiersze, C1_POSR_AMD_PROSBY_MAKS, sprawdz_pola, p, n, odp_miejsce, ok);
+}
+
+uint32_t c1_posr_amd_adres32(uint64_t va_max, uint64_t high_va_offset, uint64_t high_va_max)
+{
+    const uint64_t g4 = 1ull << 32;
+    uint64_t koniec;
+    if (high_va_max != 0) {
+        uint64_t gora = (high_va_offset & ~0xffffffffull) + g4;
+        koniec = high_va_max < gora ? high_va_max : gora;
+    } else {
+        koniec = va_max < g4 ? va_max : g4;
+    }
+    return koniec == 0 ? 0 : (uint32_t)((koniec - 1) >> 32);
+}

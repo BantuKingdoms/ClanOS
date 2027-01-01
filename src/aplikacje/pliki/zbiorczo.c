@@ -1,0 +1,95 @@
+/* C1 Pliki — one action on many entries (0.8.2 step 6): moving, into Kosz, back from Kosz, deleting for good. skarbiec
+ * takes one entry per request (DOK_PRZENIES, DOK_KOSZ, DOK_PRZYWROC, DOK_USUN): they go one after another, the next
+ * after the answer to the one before, and the footer says at the end how it went — as after an import. Part of Pliki
+ * (pliki.h). */
+#include <stdio.h>
+#include <string.h>
+
+#include "c1_jezyk.h"
+#include "c1_liczba.h"
+#include "c1_log.h"
+#include "c1_przeciaganie.h"
+#include "pliki.h"
+
+static struct {
+    int typ, i, n, b, zrobione, bledy, pierwszy_blad, trwa;
+    uint32_t folder;
+    uint32_t id[C1_DOK_MAKS];
+    char cel[C1_DOK_NAZWA];
+} z;
+static char komunikat[320];
+
+int zbiorczo_trwa(void)
+{
+    return z.trwa;
+}
+
+static void wyslij(void)
+{
+    struct c1_komunikat m = c1_komunikat_nowy((enum c1_komunikat_typ)z.typ, z.id[z.i],
+                                              z.typ == C1_KOM_DOK_PRZENIES || z.typ == C1_KOM_DOK_PRZYWROC ? (int32_t)z.folder : 0,
+                                              z.typ == C1_KOM_DOK_PRZENIES ? z.b : 0, 0, 0, 0);
+    do_skarbca_z_fd(m, -1);
+}
+
+/* "Przeniesiono 12 elementów do „Obrazy”." — and what failed, in the words of the table of dragging. */
+static void koniec(void)
+{
+    const char *el = c1_odmiana(z.zrobione, TS("element"), TS("elementy"), TS("elementów"));
+    size_t d;
+    z.trwa = 0;
+    komunikat[0] = '\0';
+    if (z.typ == C1_KOM_DOK_PRZENIES)
+        snprintf(komunikat, sizeof komunikat, T("Przeniesiono %d %s do „%s”."), z.zrobione, el, z.cel);
+    else if (z.typ == C1_KOM_DOK_PRZYWROC && z.folder != 0)
+        snprintf(komunikat, sizeof komunikat, T("Przywrócono %d %s do „%s”."), z.zrobione, el, z.cel);
+    else if (z.typ == C1_KOM_DOK_PRZYWROC)
+        snprintf(komunikat, sizeof komunikat, T("Przywrócono %d %s."), z.zrobione, el);
+    else if (z.n > 1 && z.typ == C1_KOM_DOK_KOSZ)
+        snprintf(komunikat, sizeof komunikat, T("Przeniesiono do Kosza: %d."), z.zrobione);
+    else if (z.n > 1)
+        snprintf(komunikat, sizeof komunikat, T("Usunięto na zawsze: %d."), z.zrobione);
+    if (z.bledy > 0 && (z.n == 1 || z.zrobione == 0))
+        snprintf(komunikat, sizeof komunikat, "%s", c1_prz_powod(z.pierwszy_blad)); /* only why */
+    else if (z.bledy > 0 && (d = strlen(komunikat)) < sizeof komunikat - 1)
+        snprintf(komunikat + d, sizeof komunikat - d, T(" Nie udało się: %d. %s"), z.bledy, c1_prz_powod(z.pierwszy_blad));
+    blad = komunikat[0] != '\0' ? komunikat : NULL;
+    c1_log(TAG, "zbiorczo: koniec (komunikat %d) — zrobione %d, błędy %d", z.typ, z.zrobione, z.bledy);
+}
+
+void zbiorczo(int typ, const uint32_t *id, int n, uint32_t folder, int b)
+{
+    const struct c1_dok_wpis *f = folder > C1_FOLDERY_MAKS ? wpis(folder) : NULL;
+    if (z.trwa || n < 1)
+        return;
+    memset(&z, 0, sizeof z);
+    z.typ = typ;
+    z.n = n < C1_DOK_MAKS ? n : C1_DOK_MAKS;
+    z.folder = folder;
+    z.b = b;
+    memcpy(z.id, id, (size_t)z.n * sizeof id[0]);
+    snprintf(z.cel, sizeof z.cel, "%s", folder >= 1 && folder <= C1_FOLDERY_MAKS ? c1_t(c1_folder_nazwa(folder)) : f != NULL ? f->nazwa : "");
+    z.trwa = 1;
+    c1_log(TAG, "zbiorczo: start (komunikat %d), %d %s", typ, z.n, c1_odmiana_pl(z.n, "element", "elementy", "elementów"));
+    wyslij();
+}
+
+int zbiorczo_wynik(const struct c1_komunikat *k)
+{
+    if (!z.trwa || k->a != z.typ || k->obiekt != z.id[z.i])
+        return 0;
+    if (k->b == 0) {
+        z.zrobione++;
+    } else {
+        if (z.bledy++ == 0)
+            z.pierwszy_blad = k->b;
+        c1_log(TAG, "zbiorczo: skarbiec odmówił (komunikat %d, wynik %d)", z.typ, k->b);
+    }
+    if (++z.i < z.n && k->b != C1_DOK_BLAD_BRAK_MIEJSCA && k->b != C1_SKARB_PELNY && k->b != C1_SKARB_ZLE_HASLO)
+        wyslij();
+    else {
+        z.bledy += z.n - z.i; /* no room, or the vault locked: the rest would fail too */
+        koniec();
+    }
+    return 1;
+}

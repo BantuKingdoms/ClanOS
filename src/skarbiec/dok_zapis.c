@@ -1,0 +1,240 @@
+/* C1 skarbiec — a write in progress (0.8.1 step 4, ADR 0034): the content of a file in pieces of C1_DOK_KAWALEK, the
+ * entry only after the last one. A new file gets its number at the start (nobody else takes it); new content of a file
+ * gets the next generation. Each piece is an object of its own at once (t<number>g<generation>k<piece>) — nothing of
+ * the file is kept in memory; a power cut leaves pieces without an entry or of a newer generation, which dok_wczytaj
+ * deletes at start; an abandoned write deletes them right away. Every write of content goes through here (also a whole
+ * file in one message: dok_nowy, dok_zapisz_tresc). A write can keep the content as it was in Kosz (0.28.5, ADR 0104:
+ * the first Ctrl+S of a program in a zone): a second file, copied beside the new content. Part of skarbiec (skarbiec.h). */
+#include <string.h>
+
+#include "dok_wew.h"
+#include "skarbiec.h"
+
+#define W_TOKU 24 /* writes in progress at once: one per client channel (16), and the whole ones of dokumenty.c */
+
+static struct dok_zapis *w_toku[W_TOKU];
+
+static int zapisywany(uint32_t id)
+{
+    for (int i = 0; i < W_TOKU; i++)
+        if (w_toku[i] != NULL && w_toku[i]->id == id)
+            return 1;
+    return 0;
+}
+
+static int nowych_w_toku(void)
+{
+    int n = 0;
+    for (int i = 0; i < W_TOKU; i++)
+        n += w_toku[i] != NULL ? w_toku[i]->nowy + (w_toku[i]->kopia != 0) : 0;
+    return n;
+}
+
+static int zarejestruj(struct dok_zapis *z)
+{
+    for (int i = 0; i < W_TOKU; i++)
+        if (w_toku[i] == NULL) {
+            w_toku[i] = z;
+            z->jest = 1;
+            return 0;
+        }
+    return C1_DOK_BLAD_ZAPIS;
+}
+
+static void wyrejestruj(struct dok_zapis *z)
+{
+    for (int i = 0; i < W_TOKU; i++)
+        if (w_toku[i] == z)
+            w_toku[i] = NULL;
+    memset(z, 0, sizeof *z);
+}
+
+void dok_zapis_zapomnij(void)
+{
+    for (int i = 0; i < W_TOKU; i++)
+        if (w_toku[i] != NULL) {
+            memset(w_toku[i], 0, sizeof *w_toku[i]);
+            w_toku[i] = NULL;
+        }
+}
+
+int dok_zapis_nowy(struct dok_zapis *z, uint32_t folder, const char *nazwa, size_t nl, int tworca, int pochodzenie)
+{
+    memset(z, 0, sizeof *z);
+    if (!c1_dok_nazwa_poprawna(nazwa, nl))
+        return C1_DOK_BLAD_NAZWA;
+    if (!folder_otwarty(folder))
+        return C1_DOK_BLAD_MIEJSCE;
+    if (n_wpisow + nowych_w_toku() >= C1_DOK_MAKS || nastepny > C1_DOK_ID_MAKS)
+        return C1_DOK_BLAD_PELNO;
+    z->nowy = 1;
+    z->id = nastepny;
+    z->gen = 1;
+    z->folder = folder;
+    z->tworca = (uint8_t)tworca;
+    z->pochodzenie = (uint8_t)pochodzenie;
+    memcpy(z->nazwa, nazwa, nl);
+    if (zarejestruj(z) != 0)
+        return C1_DOK_BLAD_ZAPIS;
+    nastepny++; /* the number is taken now: a write in progress is never given another's */
+    return 0;
+}
+
+int dok_zapis_tresci(struct dok_zapis *z, uint32_t id)
+{
+    int i = indeks(id);
+    memset(z, 0, sizeof *z);
+    if (i < 0)
+        return C1_DOK_BLAD_BRAK;
+    if (wpisy[i].rodzaj != C1_DOK_PLIK || !dok_widoczny(id))
+        return C1_DOK_BLAD_MIEJSCE;
+    if (zapisywany(id)) /* two new versions at once would take the same generation */
+        return C1_DOK_BLAD_ZAPIS;
+    z->id = id;
+    z->gen = wpisy[i].generacja + 1;
+    return zarejestruj(z);
+}
+
+int dok_zapis_z_kopia(struct dok_zapis *z)
+{
+    if (!z->jest || z->nowy || z->kawalkow != 0)
+        return C1_DOK_BLAD_ZAPIS;
+    if (n_wpisow + nowych_w_toku() >= C1_DOK_MAKS || nastepny > C1_DOK_ID_MAKS)
+        return C1_DOK_BLAD_PELNO;
+    z->kopia = nastepny++;
+    return 0;
+}
+
+/* The next piece of the old content into the copy (all of them: `wszystkie`). */
+static int kopiuj(struct dok_zapis *z, int wszystkie)
+{
+    int i = indeks(z->id), r;
+    char n[C1_MAG_NAZWA];
+    uint32_t dl;
+    if (z->kopia == 0)
+        return 0;
+    if (i < 0)
+        return C1_DOK_BLAD_BRAK;
+    while (z->skopiowane < kawalkow(wpisy[i].rozmiar)) {
+        nazwa_kawalka(z->id, wpisy[i].generacja, z->skopiowane, n);
+        if ((r = ob_czytaj(WL, n, dok_kopia, sizeof dok_kopia, &dl)) != C1_MAG_OK)
+            return r;
+        if (!dok_miejsce_na(dl))
+            return C1_DOK_BLAD_BRAK_MIEJSCA;
+        nazwa_kawalka(z->kopia, 1, z->skopiowane, n);
+        if ((r = ob_zapisz(WL, n, dok_kopia, dl)) != C1_MAG_OK)
+            return r;
+        z->skopiowane++;
+        if (!wszystkie)
+            break;
+    }
+    return 0;
+}
+
+/* The copy's entry, in Kosz, before the file gets its new content: a power cut in between leaves one copy too many. */
+static int wpis_kopii(struct dok_zapis *z, const struct c1_dok_wpis *stary, int64_t teraz)
+{
+    struct c1_dok_wpis w = *stary;
+    int r;
+    if (z->kopia == 0)
+        return 0;
+    if (n_wpisow >= C1_DOK_MAKS)
+        return C1_DOK_BLAD_PELNO;
+    w.id = z->kopia;
+    w.generacja = 1;
+    w.kosz = teraz > 0 ? teraz : 1;
+    if ((r = zapisz_wpis(&w)) != 0)
+        return r;
+    dok_dodaj(&w);
+    z->kopia = 0; /* a file of its own from now on: an abandoned write leaves it */
+    return 0;
+}
+
+int dok_zapis_kawalek(struct dok_zapis *z, const void *buf, uint32_t n)
+{
+    char nazwa[C1_MAG_NAZWA];
+    int r;
+    if (!z->jest || n > C1_DOK_KAWALEK || (z->kawalkow > 0 && !z->pelny) || z->kawalkow >= C1_DOK_KAWALKI_MAKS)
+        return C1_DOK_BLAD_ZAPIS; /* only the last piece may be shorter */
+    if (!dok_miejsce_na(n))
+        return C1_DOK_BLAD_BRAK_MIEJSCA;
+    if (z->kawalkow == 0) { /* the type from the start of the content; "more" decides a cut-off UTF-8 at its end */
+        z->typ_calosc = (uint8_t)c1_dok_typ(buf, n, n);
+        z->typ_dalej = (uint8_t)c1_dok_typ(buf, n, (uint64_t)n + 1);
+    }
+    nazwa_kawalka(z->id, z->gen, z->kawalkow, nazwa);
+    if ((r = ob_zapisz(WL, nazwa, buf, n)) != C1_MAG_OK || (r = kopiuj(z, 0)) != 0)
+        return r;
+    z->kawalkow++;
+    z->rozmiar += n;
+    z->pelny = n == C1_DOK_KAWALEK;
+    return 0;
+}
+
+void dok_zapis_porzuc(struct dok_zapis *z)
+{
+    if (!z->jest)
+        return;
+    usun_kawalki(z->id, z->gen, z->kawalkow + 1); /* + 1: a piece written, its copy not */
+    if (z->kopia != 0)
+        usun_kawalki(z->kopia, 1, z->skopiowane);
+    wyrejestruj(z);
+}
+
+/* The entry of a new file, written after its content. */
+static int wpis_nowego(struct dok_zapis *z, int64_t teraz, struct c1_dok_wpis *w)
+{
+    int r;
+    if (!folder_otwarty(z->folder)) /* its folder went to Kosz or for good while the content came */
+        return C1_DOK_BLAD_MIEJSCE;
+    if (n_wpisow >= C1_DOK_MAKS)
+        return C1_DOK_BLAD_PELNO;
+    memset(w, 0, sizeof *w);
+    w->id = z->id;
+    w->rodzic = z->folder;
+    w->rodzaj = C1_DOK_PLIK;
+    w->pochodzenie = z->pochodzenie;
+    w->tworca = z->tworca;
+    w->utworzono = teraz;
+    if ((r = wolna_nazwa(z->folder, z->nazwa, 0, w->nazwa)) != 0)
+        return r;
+    return 0;
+}
+
+int dok_zapis_koniec(struct dok_zapis *z, int64_t teraz, uint32_t *id)
+{
+    struct c1_dok_wpis w;
+    int i, r;
+    *id = 0;
+    if (!z->jest)
+        return C1_DOK_BLAD_ZAPIS;
+    i = z->nowy ? -1 : zmienialny(z->id);
+    r = C1_DOK_BLAD_MIEJSCE; /* new content of a file that went to Kosz or for good meanwhile is not kept */
+    if (z->nowy)
+        r = wpis_nowego(z, teraz, &w);
+    else if (i >= 0 && wpisy[i].rodzaj == C1_DOK_PLIK && (r = kopiuj(z, 1)) == 0) {
+        w = wpisy[i];
+        r = wpis_kopii(z, &w, teraz); /* wpisy[] grows at its end: i stays */
+    }
+    if (r == 0) {
+        w.generacja = z->gen;
+        w.rozmiar = z->rozmiar;
+        /* empty: a new text file; one piece: its type as it is; more: a UTF-8 letter may go on in the next piece */
+        w.typ = z->kawalkow == 0 ? C1_TYP_TEKST : z->kawalkow == 1 ? z->typ_calosc : z->typ_dalej;
+        w.zmieniono = teraz;
+        r = zapisz_wpis(&w);
+    }
+    if (r != 0) {
+        dok_zapis_porzuc(z);
+        return r;
+    }
+    if (z->nowy) {
+        dok_dodaj(&w);
+    } else {
+        usun_kawalki(z->id, wpisy[i].generacja, kawalkow(wpisy[i].rozmiar));
+        wpisy[i] = w;
+    }
+    *id = z->id;
+    wyrejestruj(z);
+    return 0;
+}

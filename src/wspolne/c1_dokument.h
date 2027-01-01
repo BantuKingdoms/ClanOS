@@ -1,0 +1,309 @@
+/* C1 — files of the user (0.8.0, ADR 0029): the standard folders, file types, origins, names and the
+ * fixed byte layout of an entry (the metadata of a file or folder, without its content).
+ *
+ * skarbiec keeps the entries and the content (owner C1_WL_DOKUMENTY); Pliki and the desktop get a list
+ * of entries in a sealed memfd (C1_KOM_DOK_LISTA) and check it entry by entry here. In the code a file
+ * is a "dokument" (dok), in the system's texts a "plik" (docs/SLOWNIK.md). Pure functions, host tests
+ * (testy/host/test_dokument.c) and fuzzing (fuzz_dokument.c). */
+#ifndef C1_DOKUMENT_H
+#define C1_DOKUMENT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "c1_uslugi.h"
+
+#define C1_WL_DOKUMENTY 101             /* skarbiec owner of the files (not an application) */
+#define C1_DOK_NAZWA 128                /* bytes with the NUL: names have 1..127 bytes */
+#define C1_DOK_MAKS 16384               /* entries: files and folders (0.8.1, ADR 0034; Kosz included) */
+#define C1_DOK_KAWALEK (1u << 20)       /* content is kept and sent in pieces of this size (a Blob Vault object) */
+#define C1_DOK_KAWALKI_MAKS 4096u       /* pieces of one file (0.8.1 step 4, ADR 0034) */
+#define C1_DOK_MAKS_BAJTY ((uint64_t)C1_DOK_KAWALKI_MAKS * C1_DOK_KAWALEK) /* one file: 4 GiB (only ever raised) */
+#define C1_DOK_KONCOWKA 16              /* bytes of an extension (with its dot) kept when a name is cut (0.8.2) */
+#define C1_DOK_GLEBOKOSC 8              /* folders inside a standard folder, at most */
+#define C1_DOK_PIERWSZY 100             /* first number of a user entry (1..99: standard folders) */
+#define C1_DOK_ID_MAKS 0x7fffffff
+#define C1_DOK_CZAS_MAKS 4354819199LL   /* 2107-12-31 23:59:59 UTC: the last time FAT can write (DOK_CZAS, 0.8.2) */
+#define C1_KOSZ_DNI 30                  /* Kosz: deleted for good after this many days */
+#define C1_DOK_POCZATEK (64u << 10)     /* Pliki read at most this much of a text for its details */
+#define C1_DOK_DOSTEP_APL 64            /* files one application may be given after a gesture (until it closes) */
+
+/* Dragging (c1_przeciaganie.h; between windows since 0.11.0 step 4 — the messages PRZECIAGANIE*, UPUSZCZANIE* carry
+ * these numbers). What is dragged: entries of a user folder (Pliki), files of Pulpit (the desktop), entries in Kosz,
+ * files on the USB stick, a standard folder (the places on the left of Pliki). Where it is dropped: a folder (standard
+ * or the user's), Kosz, the USB stick (the place or its folder), the window of a browser session (a copy of files). */
+enum c1_prz_zrodlo { C1_PZ_FOLDER = 1, C1_PZ_PULPIT, C1_PZ_KOSZ, C1_PZ_PENDRIVE, C1_PZ_STALY, C1_PZ_MAKS = C1_PZ_STALY };
+enum c1_prz_cel { C1_PC_FOLDER = 1, C1_PC_KOSZ, C1_PC_PENDRIVE, C1_PC_STREFA, C1_PC_APLIKACJA, C1_PC_MAKS = C1_PC_APLIKACJA };
+#define C1_PRZ_DO_STREFY_MAKS 8         /* files dropped on a session's window at once (0.11.0 step 4) */
+
+enum { C1_DOK_PLIK = 1, C1_DOK_FOLDER = 2 };
+
+/* The standard folders (as in Windows): X(NAME, number, name, icon C1_IK_<icon>). They always exist, cannot be
+ * renamed, moved or deleted; user folders and files live inside them. Pulpit = the files on the desktop. */
+#define C1_FOLDERY(X)                       \
+    X(PULPIT, 1, "Pulpit", EKRAN)           \
+    X(DOKUMENTY, 2, "Dokumenty", PLIK)      \
+    X(OBRAZY, 3, "Obrazy", OBRAZ)           \
+    X(MUZYKA, 4, "Muzyka", MUZYKA)          \
+    X(WIDEO, 5, "Wideo", WIDEO)             \
+    X(POBRANE, 6, "Pobrane", POBRANE)
+#define C1_X_FOLDER(n, nr, ...) C1_FOLDER_##n = nr,
+#define C1_X_JEDEN(...) +1
+enum { C1_FOLDERY(C1_X_FOLDER) };
+enum { C1_FOLDERY_MAKS = 0 C1_FOLDERY(C1_X_JEDEN) };
+
+/* The parts of the room for files (0.8.5 step 3, Ustawienia → Miejsce; the owner's decision D2: by folder, as in Pliki):
+ * the standard folders (their numbers, C1_FOLDERY — a folder of the user counts in the standard folder it is in), then
+ * Kosz (everything in it), the sessions of the zones that remember (0.10.0 step 5: the disks of the zones, no number of
+ * files) and the reserve for the system (never taken by files). What the vault holds besides (settings, notes of the
+ * system, old versions not yet compacted) is the rest of "taken": Ustawienia show it as "System". */
+/* 0.14.0 step 2a (plan L9): the images of the applications from the Sklep — a part of their own, "Aplikacje" (no files). */
+enum { C1_CZESC_KOSZ = C1_FOLDERY_MAKS + 1, C1_CZESC_STREFY, C1_CZESC_APLIKACJE, C1_CZESC_ZAPAS,
+       C1_CZESCI_MAKS = C1_CZESC_ZAPAS };
+
+/* File types, recognised by skarbiec from the first bytes of the content, never from the name (c1_dok_typ.c):
+ * X(NAME, number, description in Pliki, icon C1_IK_<icon>, family). A new type: one line (and its test in c1_dok_typ);
+ * at most C1_TYPY_MIEJSCE (src/ekran/zapis.c keeps one setting per type). Family: the types one row of Ustawienia →
+ * Aplikacje shows together. C1_RODZINA_OBRAZY — dekoder reads it (a thumbnail, Podgląd, the wallpaper);
+ * C1_RODZINA_MUZYKA (ADR 0084) — the music decoder reads it (Muzyka); the documents, drawings and films (0.28.5, 0.28.7,
+ * ADR 0104) — programs in the zones; 0 — none. A one-word description ("Rysunek"): the other formats of its kind, those
+ * without a type of their own (Visio, Publisher, CorelDRAW, Photoshop, EMF…). */
+#define C1_TYPY(X)                                                        \
+    X(INNY, 1, "Plik", PLIK, 0)                                           \
+    X(TEKST, 2, "Dokument tekstowy", NOTATKI, 0)                          \
+    X(PNG, 3, "Obraz PNG", OBRAZ, C1_RODZINA_OBRAZY)                      \
+    X(JPEG, 4, "Obraz JPEG", OBRAZ, C1_RODZINA_OBRAZY)                    \
+    X(PDF, 5, "Dokument PDF", PLIK, 0)                                    \
+    X(ZIP, 6, "Archiwum ZIP", ARCHIWUM, 0)                                \
+    X(GIF, 7, "Obraz GIF", OBRAZ, C1_RODZINA_OBRAZY)                      \
+    X(BMP, 8, "Obraz BMP", OBRAZ, C1_RODZINA_OBRAZY)                      \
+    X(WEBP, 9, "Obraz WebP", OBRAZ, C1_RODZINA_OBRAZY)                    \
+    X(MP3, 10, "Muzyka MP3", MUZYKA, C1_RODZINA_MUZYKA)                   \
+    X(FLAC, 11, "Muzyka FLAC", MUZYKA, C1_RODZINA_MUZYKA)                 \
+    X(WAV, 12, "Muzyka WAV", MUZYKA, C1_RODZINA_MUZYKA)                   \
+    X(VORBIS, 13, "Muzyka Ogg Vorbis", MUZYKA, C1_RODZINA_MUZYKA)         \
+    X(ODT, 14, "Dokument ODT", DOKUMENT, C1_RODZINA_DOKUMENTY)            \
+    X(DOCX, 15, "Dokument DOCX", DOKUMENT, C1_RODZINA_DOKUMENTY)          \
+    X(DOC, 16, "Dokument DOC", DOKUMENT, C1_RODZINA_DOKUMENTY)            \
+    X(RTF, 17, "Dokument RTF", DOKUMENT, C1_RODZINA_DOKUMENTY)            \
+    X(ODS, 18, "Arkusz ODS", ARKUSZ, C1_RODZINA_ARKUSZE)                  \
+    X(XLSX, 19, "Arkusz XLSX", ARKUSZ, C1_RODZINA_ARKUSZE)                \
+    X(XLS, 20, "Arkusz XLS", ARKUSZ, C1_RODZINA_ARKUSZE)                  \
+    X(ODP, 21, "Prezentacja ODP", PREZENTACJA, C1_RODZINA_PREZENTACJE)    \
+    X(PPTX, 22, "Prezentacja PPTX", PREZENTACJA, C1_RODZINA_PREZENTACJE)  \
+    X(PPT, 23, "Prezentacja PPT", PREZENTACJA, C1_RODZINA_PREZENTACJE)    \
+    X(MP4, 24, "Film MP4", WIDEO, C1_RODZINA_FILMY)                       \
+    X(MKV, 25, "Film MKV", WIDEO, C1_RODZINA_FILMY)                       \
+    X(WEBM, 26, "Film WebM", WIDEO, C1_RODZINA_FILMY)                     \
+    X(AVI, 27, "Film AVI", WIDEO, C1_RODZINA_FILMY)                       \
+    X(ARCHIWUM, 28, "Archiwum", ARCHIWUM, 0)                              \
+    X(SVG, 29, "Rysunek SVG", RYSUNEK, C1_RODZINA_RYSUNKI)                \
+    X(ODG, 30, "Rysunek ODG", RYSUNEK, C1_RODZINA_RYSUNKI)                \
+    X(TIFF, 31, "Obraz TIFF", OBRAZ, C1_RODZINA_RYSUNKI)                  \
+    X(AVIF, 32, "Obraz AVIF", OBRAZ, C1_RODZINA_RYSUNKI)                  \
+    X(RYSUNEK, 33, "Rysunek", RYSUNEK, C1_RODZINA_RYSUNKI)                \
+    X(DOKUMENT, 34, "Dokument", DOKUMENT, C1_RODZINA_DOKUMENTY)           \
+    X(ARKUSZ, 35, "Arkusz", ARKUSZ, C1_RODZINA_ARKUSZE)                   \
+    X(PREZENTACJA, 36, "Prezentacja", PREZENTACJA, C1_RODZINA_PREZENTACJE) \
+    X(CSV, 37, "Arkusz CSV", ARKUSZ, C1_RODZINA_ARKUSZE)                  \
+    X(HTML, 38, "Strona HTML", DOKUMENT, 0)                               \
+    X(EPUB, 39, "Książka EPUB", DOKUMENT, 0)                              \
+    X(HEIC, 40, "Zdjęcie HEIC", OBRAZ, 0)                                 \
+    X(M4A, 41, "Muzyka M4A", MUZYKA, 0)                                   \
+    X(OPUS, 42, "Muzyka Opus", MUZYKA, 0)
+/* Families of file types (0.8.2): X(NAME, number, the name in the system's texts). */
+#define C1_RODZINY(X)                                                                   \
+    X(OBRAZY, 1, "obrazy") X(MUZYKA, 2, "muzyka") X(DOKUMENTY, 3, "dokumenty")          \
+    X(ARKUSZE, 4, "arkusze") X(PREZENTACJE, 5, "prezentacje") X(FILMY, 6, "filmy")      \
+    X(RYSUNKI, 7, "rysunki")
+#define C1_X_RODZ(n, nr, ...) C1_RODZINA_##n = nr,
+enum { C1_RODZINY(C1_X_RODZ) };
+enum { C1_RODZINY_MAKS = 0 C1_RODZINY(C1_X_JEDEN) };
+#define C1_X_TYP(n, nr, ...) C1_TYP_##n = nr,
+enum { C1_TYPY(C1_X_TYP) };
+enum { C1_TYPY_MAKS = 0 C1_TYPY(C1_X_JEDEN) };
+#define C1_TYPY_MIEJSCE 94 /* the most types the saved settings have room for */
+_Static_assert((int)C1_TYPY_MAKS <= C1_TYPY_MIEJSCE, "c1_dokument: more file types than room in the settings");
+/* Text that Notatki read, though a program in a zone knows more about it: a table, a page. */
+static inline int c1_typ_tekstowy(int typ)
+{
+    return typ == C1_TYP_TEKST || typ == C1_TYP_CSV || typ == C1_TYP_HTML;
+}
+/* 0.30.0 (ADR 0117): a document that may keep a picture of its first page in itself (dekoder takes it out). */
+static inline int c1_typ_z_podgladem(int typ)
+{
+    return typ == C1_TYP_ODT || typ == C1_TYP_ODS || typ == C1_TYP_ODP || typ == C1_TYP_ODG || typ == C1_TYP_DOCX ||
+           typ == C1_TYP_XLSX || typ == C1_TYP_PPTX;
+}
+
+/* Which applications open which file types (ADR 0030): X(APPLICATION, TYPE), the default one first. A type without a
+ * row has no application (0.8.2 step 5: C1_MENU_BEZ_APLIKACJI; Pliki only shows its details). A new pair: one line.
+ * Podgląd (0.8.2 step 4, ADR 0037): every type of family "obrazy"; Muzyka (0.17.5, ADR 0084): every type of family
+ * "muzyka". */
+#define C1_OTWIERANIE(X)                                                                                         \
+    X(NOTATKI, TEKST) X(PODGLAD, PNG) X(PODGLAD, JPEG) X(PODGLAD, GIF) X(PODGLAD, BMP) X(PODGLAD, WEBP)          \
+    X(MUZYKA, MP3) X(MUZYKA, FLAC) X(MUZYKA, WAV) X(MUZYKA, VORBIS)
+/* The programs in the zones that open them too (0.28.5, ADR 0104): X(ZONE, TYPE), after the applications of C1, the
+ * default one first — a session of the browser or an application from the Sklep, offered once it is installed
+ * (C1_UST_PROGRAMY). A "program" in the settings and messages is one number: an application (1..C1_APL_MAKS) or
+ * C1_PROGRAM_STREFY + the zone's number. The browser can be asked to open any file besides ("Otwórz za pomocą").
+ * LibreOffice opens everything it has a reader for (0.28.7) — a PDF or a picture after the program that shows it best. */
+#define C1_SESJE_PRZEGLADARKI(X, typ) X(OGOLNA, typ) X(BANK, typ) X(PRYWATNA, typ)
+#define C1_OTWIERANIE_STREF(X)                                                                                   \
+    C1_SESJE_PRZEGLADARKI(X, PDF) C1_SESJE_PRZEGLADARKI(X, MP4) C1_SESJE_PRZEGLADARKI(X, WEBM)                   \
+    C1_SESJE_PRZEGLADARKI(X, MKV) C1_SESJE_PRZEGLADARKI(X, OPUS) C1_SESJE_PRZEGLADARKI(X, SVG)                   \
+    C1_SESJE_PRZEGLADARKI(X, AVIF) C1_SESJE_PRZEGLADARKI(X, HTML)                                                \
+    X(LIBREOFFICE, ODT) X(LIBREOFFICE, DOCX) X(LIBREOFFICE, DOC) X(LIBREOFFICE, RTF) X(LIBREOFFICE, ODS)         \
+    X(LIBREOFFICE, XLSX) X(LIBREOFFICE, XLS) X(LIBREOFFICE, ODP) X(LIBREOFFICE, PPTX) X(LIBREOFFICE, PPT)        \
+    X(LIBREOFFICE, DOKUMENT) X(LIBREOFFICE, CSV) X(LIBREOFFICE, ARKUSZ) X(LIBREOFFICE, PREZENTACJA)              \
+    X(LIBREOFFICE, ODG) X(LIBREOFFICE, SVG) X(LIBREOFFICE, TIFF) X(LIBREOFFICE, RYSUNEK) X(LIBREOFFICE, PDF)     \
+    X(LIBREOFFICE, PNG) X(LIBREOFFICE, JPEG) X(LIBREOFFICE, GIF) X(LIBREOFFICE, BMP) X(LIBREOFFICE, WEBP)        \
+    X(LIBREOFFICE, HTML) X(LIBREOFFICE, TEKST)
+/* The applications of C1 that open a type when nothing before them can be offered: X(APPLICATION, TYPE), the last ones. */
+#define C1_OTWIERANIE_W_OSTATECZNOSCI(X) X(NOTATKI, CSV) X(NOTATKI, HTML)
+#define C1_PROGRAM_STREFY 32
+#define C1_PROGRAMOW_MAKS (C1_APL_MAKS + C1_STREFY_MAKS) /* programs of one type, at most */
+/* The zone of program `p`, 0 for an application of C1. */
+static inline int c1_program_strefy(int p)
+{
+    return p > C1_PROGRAM_STREFY && p <= C1_PROGRAM_STREFY + C1_STREFY_MAKS ? p - C1_PROGRAM_STREFY : 0;
+}
+
+/* Where a file came from (ADR 0027: shown in Pliki): X(NAME, number, text). */
+#define C1_POCHODZENIA(X)            \
+    X(C1, 1, "utworzony w C1")       \
+    X(PENDRIVE, 2, "z pendrive'a")
+#define C1_X_POCH(n, nr, ...) C1_POCH_##n = nr,
+enum { C1_POCHODZENIA(C1_X_POCH) };
+enum { C1_POCH_MAKS = 0 C1_POCHODZENIA(C1_X_JEDEN) };
+/* 0.11.0 step 2 (ADR 0052, D3: A): a file from zone nr (moved into Pobrane after the user's yes) has the origin
+ * C1_POCH_STREFA_OD + nr — one per row of C1_STREFY, its text from the row ("z przeglądarki · Ogólna"). */
+#define C1_POCH_STREFA_OD 16
+_Static_assert(C1_POCH_MAKS < C1_POCH_STREFA_OD && C1_POCH_STREFA_OD + C1_STREFY_MAKS <= 255, "pochodzenie: jeden bajt");
+/* The zone of origin `p`, or 0 (an origin of C1, a stick, none). */
+static inline int c1_poch_strefy(int p)
+{
+    return p > C1_POCH_STREFA_OD && p <= C1_POCH_STREFA_OD + C1_STREFY_MAKS ? p - C1_POCH_STREFA_OD : 0;
+}
+/* 1 when `p` is an origin of C1 (C1_POCHODZENIA or of a zone). */
+static inline int c1_poch_dobre(int p)
+{
+    return (p >= 1 && p <= C1_POCH_MAKS) || c1_poch_strefy(p) != 0;
+}
+
+/* Results of C1_KOM_DOK_* requests besides 0 and C1_MAG_* (c1_komunikat.h). */
+#define C1_DOK_BLAD_NAZWA (-20)   /* the name is not allowed */
+#define C1_DOK_BLAD_ZAJETA (-21)  /* that name is already used in the folder */
+#define C1_DOK_BLAD_PRAWA (-22)   /* this client may not do that */
+#define C1_DOK_BLAD_MIEJSCE (-23) /* wrong folder: missing, in Kosz, inside itself, too deep, a standard one */
+#define C1_DOK_BLAD_BRAK (-24)    /* no such entry (or not visible to this client) */
+#define C1_DOK_BLAD_PELNO (-25)   /* too many entries */
+#define C1_DOK_BLAD_CZEKA (-26)   /* the file picker is open already (one request at a time) */
+#define C1_DOK_BLAD_OTWARTE (-27) /* the application has C1_DOK_DOSTEP_APL files given already (0.8.1) */
+#define C1_DOK_BLAD_BRAK_MIEJSCA (-28) /* no room for files: the rest is kept for the system (0.8.1, ADR 0034) */
+#define C1_DOK_BLAD_ZAPIS (-29)   /* a write in progress: another is open on this channel or this file, none to continue,
+                                   * or a piece out of order (0.8.1 step 4) */
+#define C1_DOK_BLAD_ZMIENIONY (-30) /* the file has another content than the client knows (DOK_ZAPISZ d; 0.28.5, ADR 0104) */
+#define C1_DOK_BLAD_MIN (-30)
+
+/* One entry. kosz: when it was put in Kosz (0: not in Kosz); an entry inside a folder in Kosz keeps 0 and is
+ * hidden with its folder; rodzic stays the folder it came from (Przywróć puts it back there). */
+struct c1_dok_wpis {
+    uint32_t id, rodzic, generacja; /* generacja: of the content pieces (skarbiec) */
+    uint8_t rodzaj, typ, pochodzenie, tworca; /* tworca: C1_PROFIL_* of the client that created it */
+    uint64_t rozmiar;
+    int64_t utworzono, zmieniono, kosz; /* seconds since 1970 */
+    char nazwa[C1_DOK_NAZWA];           /* UTF-8, NUL-padded */
+};
+
+/* In Kosz (0.8.1: one rule for skarbiec's count, the list and Pliki): put there itself — not an entry that only lies
+ * inside a folder in Kosz (it goes and comes back with its folder). */
+static inline int c1_dok_w_koszu(const struct c1_dok_wpis *w)
+{
+    return w->kosz != 0;
+}
+
+/* Bytes of an entry (little-endian): id 0, rodzic 4, rodzaj 8, typ 9, pochodzenie 10, tworca 11, generacja 12,
+ * rozmiar 16, utworzono 24, zmieniono 32, kosz 40, nazwa 48..175. The same bytes are the entry's object
+ * in skarbiec. The list: "K1D1", count (u32), entries in Kosz (u32, c1_dok_w_koszu), 0 (u32), entries. */
+#define C1_DOK_WPIS_BAJTY 176
+#define C1_DOK_LISTA_NAGL 16
+#define C1_DOK_LISTA_MAKS (C1_DOK_LISTA_NAGL + C1_DOK_MAKS * C1_DOK_WPIS_BAJTY)
+_Static_assert(48 + C1_DOK_NAZWA == C1_DOK_WPIS_BAJTY, "c1_dok_wpis: layout");
+_Static_assert(C1_DOK_DOSTEP_APL == 64, "the texts of Pliki and Wybór pliku say 64");
+
+/* Names (c1_nazwy.c). One code point of UTF-8 at s[0..n): its length, 0 for anything invalid (overlong, surrogate,
+ * > U+10FFFF, cut off). */
+size_t c1_dok_utf8(const unsigned char *s, size_t n, uint32_t *kod);
+/* Where a character may be in a name (c1_dok_znak; the table in c1_nazwy.c, 0.8.2 step 2): anywhere, never (control
+ * characters, invisible and direction-changing ones, private use, noncharacters, \ / : * ? " < > |), not at the start
+ * or the end (spaces of every width), not at the start (a combining mark on nothing). */
+enum { C1_ZNAK_WSZEDZIE = 0, C1_ZNAK_NIGDZIE, C1_ZNAK_NA_BRZEGU, C1_ZNAK_NA_POCZATKU };
+int c1_dok_znak(uint32_t k);
+/* The one letter `litera` + combining `znak` is in C1 (NFC: "a" + U+0328 = "ą"; Polish and common Latin letters), or 0. */
+uint32_t c1_dok_jedna_litera(uint32_t litera, uint32_t znak);
+/* 1 when `s` (n bytes, no NUL needed) may be the name of a file or folder: 1..127 bytes of valid UTF-8, every
+ * character where c1_dok_znak allows it, no dot at the end, no letter + mark that is one letter (written as one). */
+int c1_dok_nazwa_poprawna(const char *s, size_t n);
+/* `s` (n bytes) made a valid name of at most `maks` - 1 bytes in `out` (`maks` bytes, at most C1_DOK_TEKST_MAKS
+ * letters): every bad byte or character becomes "_", a letter + mark becomes one letter, no space at the start, no
+ * space or dot at the end, whole letters only. Its length; 0 ("") when nothing is left. czytnik keeps a long name
+ * whole this way before cutting it before its extension. */
+#define C1_DOK_TEKST_MAKS 1024
+size_t c1_dok_tekst_nazwy(const char *s, size_t n, char *out, size_t maks);
+/* The same into a name (C1_DOK_NAZWA; entries repaired at start, 0.8.1). */
+void c1_dok_nazwa_popraw(const char *s, size_t n, char out[C1_DOK_NAZWA]);
+/* Names compared as Windows does: capitals equal to small letters (A-Z, Latin-1, Latin Extended-A: Ä/ä, Ł/ł…). */
+int c1_dok_nazwy_rowne(const char *a, const char *b);
+/* `nazwa` made free: "nazwa (2)", "nazwa (3)"… before the extension, as Windows does, up to `maks`; `zajeta` says 1 a name is
+ * taken, 0 free, < 0 an error. 0, 1 when none is free, or that error. */
+int c1_dok_nazwa_wolna(const char *nazwa, int maks, int (*zajeta)(void *ctx, const char *nazwa), void *ctx, char out[C1_DOK_NAZWA]);
+/* The name a text gives a file (Notatki, ADR 0030): its first line with something in it, at most 48 bytes (whole
+ * letters), without the characters a name cannot have, one space at a time, no space or dot at the end; "Notatka"
+ * when nothing is left. Always a valid name. */
+void c1_dok_nazwa_z_tekstu(const char *t, size_t dl, char out[C1_DOK_NAZWA]);
+/* 1 when `nazwa` is `baza` or `baza` with " (2)", " (3)"… (the name skarbiec made free). */
+int c1_dok_nazwa_pasuje(const char *nazwa, const char *baza);
+/* The type of content whose first `n` bytes are `p` (`calosc` = its whole size; 0 = empty text). */
+int c1_dok_typ(const uint8_t *p, size_t n, uint64_t calosc);
+/* The family of file type `typ` (C1_RODZINA_*), 0 for none or an unknown type. */
+int c1_typ_rodzina(int typ);
+/* 1 when `w` comes before `v` in Pliki (and Wybór pliku, Podgląd): folders first, then by name (A-Z as a-z). */
+int c1_dok_przed(const struct c1_dok_wpis *w, const struct c1_dok_wpis *v);
+
+void c1_dok_wpis_zapisz(const struct c1_dok_wpis *w, uint8_t b[C1_DOK_WPIS_BAJTY]);
+/* Checks every field (ranges, name, padding) — 0, or -1 with `w` zeroed. */
+int c1_dok_wpis_czytaj(const uint8_t b[C1_DOK_WPIS_BAJTY], struct c1_dok_wpis *w);
+
+/* The list: writes into `buf` (at least C1_DOK_LISTA_NAGL + n * C1_DOK_WPIS_BAJTY bytes); returns the length. */
+void c1_dok_lista_naglowek(int n, uint32_t w_koszu, uint8_t buf[C1_DOK_LISTA_NAGL]); /* alone, when the entries are there */
+size_t c1_dok_lista_zapisz(const struct c1_dok_wpis *w, int n, uint32_t w_koszu, uint8_t *buf);
+/* Reads a list of `dl` bytes into `w` (room for `maks`): every entry checked, numbers unique. The count, or -1. */
+int c1_dok_lista_czytaj(const uint8_t *buf, size_t dl, struct c1_dok_wpis *w, int maks, uint32_t *w_koszu);
+
+/* What opens a file (c1_otwieranie.c). `strefy`: the zones that can be offered now (C1_UST_PROGRAMY: bit nr - 1).
+ * 1 when `program` may be the C1_UST_OTWIERANIE setting of type `typ`: one of the tables for it, or Pliki (every type:
+ * "none chosen" — the value of a type nothing opens, and of settings saved by 0.8.0–0.8.1). */
+int c1_dok_otwiera(int program, int typ);
+/* 0.30.0: the applications of C1 (not Pliki) that open type `typ` — bit number-1 each; 1 when `apl` opens any type at all
+ * (its window takes a file dropped on it). */
+int32_t c1_dok_maska(int typ);
+int c1_dok_aplikacja(int apl);
+/* The setting's value for type `typ` when nothing else was chosen: its first row, else Pliki ("none"). */
+int c1_dok_domyslna(int typ);
+/* The programs that open `typ` now (the default first) into `program` (room for C1_PROGRAMOW_MAKS); how many. Pliki is
+ * not one of them (0.8.2 step 5): it shows every file — "Pokaż w Plikach", not "Otwórz". */
+int c1_dok_programy(int typ, uint32_t strefy, int *program);
+/* The program a double click or "Otwórz" opens `typ` with: the one chosen (`ustawienie`, the C1_UST_OTWIERANIE setting of
+ * the type) when it opens the type and can be offered, else the first that can; 0 when there is none. */
+int c1_dok_czym_otworzyc(int typ, int ustawienie, uint32_t strefy);
+/* The application from the Sklep that opens `typ`, installed or not (its zone), or 0. */
+int c1_dok_ze_sklepu(int typ);
+
+/* Names for the system's texts: the standard folder `nr` (NULL when it is not one), the type, the origin. */
+const char *c1_folder_nazwa(uint32_t nr);
+const char *c1_typ_nazwa(int typ);
+const char *c1_rodzina_nazwa(int rodzina); /* "obrazy"; NULL for none */
+const char *c1_poch_nazwa(int poch);
+
+#endif

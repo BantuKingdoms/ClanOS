@@ -1,0 +1,69 @@
+/* C1 ekran — the screen "Wyłączanie" (0.10.7 step 6, T7; the owner's D7: sketch B "Kropki"). nadzorca says WYLACZANIE on
+ * the control channel as soon as C1 begins to power off (or restart); from then on ekran draws c1_wylaczanie over the
+ * whole screen — over every window, a zone's too, and without the cursor — until the end, and gives no input to the
+ * windows. The dots move by ekran's clock (T8: a still frame while the test program reads the screen's description, so
+ * that it is the same every time). Not shown on "Zablokuj". Part of ekran (ekran.h). */
+#include "ekran.h"
+#include "c1_log.h"
+#include "c1_wylaczanie.h"
+
+#define KLATKA_S (1.0 / 15.0) /* the dots: 15 frames a second are enough for them */
+
+static int trwa, restart;
+static double od, ostatnia;
+
+void wylaczanie_start(int restart_)
+{
+    if (trwa)
+        return;
+    trwa = 1;
+    restart = restart_;
+    od = ostatnia = c1_teraz();
+    c1_log(TAG, "ekran wyłączania: %s", restart ? "ponowne uruchamianie" : "wyłączanie");
+    uszkodz(0, 0, s.W, s.H);
+}
+
+int wylaczanie_trwa(void)
+{
+    return trwa;
+}
+
+const char *wylaczanie_napis(void)
+{
+    return c1_wylaczanie_napis(restart);
+}
+
+static double czas_animacji(void)
+{
+    return s.ust[C1_UST_OPIS] ? 0.0 : c1_teraz() - od;
+}
+
+/* The whole screen, its corner at (x, y) of o — at the screen's scale (0.21.0 step 6, skala.c). */
+static void rysuj(struct c1_obraz *o, int32_t x, int32_t y, const void *d)
+{
+    (void)d;
+    c1_wylaczanie(o, -x, -y, na_interfejs(s.W), na_interfejs(s.H), c1_motyw(s.ust[C1_UST_MOTYW]), restart,
+                  czas_animacji());
+}
+
+void wylaczanie_rysuj(const struct prost *r)
+{
+    if (trwa)
+        element_rysuj(r, (struct prost){ 0, 0, s.W, s.H }, 0, 0, rysuj, NULL);
+}
+
+int wylaczanie_czas_ms(void)
+{
+    double zostalo;
+    int32_t k[4];
+    if (!trwa || s.ust[C1_UST_OPIS])
+        return -1;
+    zostalo = ostatnia + KLATKA_S - c1_teraz();
+    if (zostalo > 0)
+        return (int)(zostalo * 1000.0) + 1;
+    ostatnia = c1_teraz();
+    c1_wylaczanie_kropki(na_interfejs(s.W), na_interfejs(s.H), k);
+    struct prost r = na_ekranie(0, 0, k[0], k[1], k[2], k[3]);
+    uszkodz(r.x, r.y, r.w, r.h);
+    return (int)(KLATKA_S * 1000.0);
+}

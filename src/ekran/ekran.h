@@ -1,0 +1,491 @@
+/* C1 ekran — state shared by the parts of the compositor: main.c (start, control channel, loop),
+ * scena.c (composing, output), okna.c (clients, windows), powierzchnie.c (surfaces), wskaznik.c (input), drm.c (KMS). */
+#ifndef C1_EKRAN_H
+#define C1_EKRAN_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+#include <drm/drm.h>
+#include <drm/drm_mode.h>
+
+#include "c1_czcionka.h"
+#include "c1_grafika.h"
+#include "c1_komunikat.h"
+#include "c1_rodziny_kart.h"
+#include "c1_teraz.h"
+#include "c1_uslugi.h"
+#include "pas_warstwy.h"
+#include "prost.h"
+#include "zalegle.h"
+
+#define TAG "C1-EKRAN"
+#define FD_STEROWANIE 3 /* the control channel from nadzorca */
+/* wejscie, gui (or logowanie), every application, every zone with a window and room for the tests (0.17.5: from the
+ * tables — with Muzyka the eleventh application, 16 no longer held all applications open with zones and a test) */
+#define MAKS_KLIENTOW (2 + C1_APL_MAKS + C1_STREFY_MAKS + 4)
+#define MAKS_POW 48
+#define MAKS_PROST 16
+#define KROK_STRZALEK 20
+#define CIEN 28           /* shadow margin around windows */
+#define MAKS_BLEDOW 50    /* invalid messages before a client is disconnected */
+#define MAKS_OKIEN_KLIENTA 4
+#define MAKS_TRYBOW_LISTY 64 /* distinct sizes collected from the connector */
+#define CZAS_PIERWSZEGO_OKNA 10.0 /* s after connecting: the first window may take the focus */
+
+/* A small set of damaged rectangles; on overflow they collapse into their bounding box. */
+struct obszar {
+    struct prost r[MAKS_PROST];
+    int n;
+};
+
+struct bufor {
+    uint32_t uchwyt, fb, krok_bajty;
+    uint64_t rozmiar;
+    struct c1_obraz obraz;
+    struct obszar brud;   /* what must be copied from the scene before this buffer is shown again */
+    struct prost kursor;  /* cursor drawn here (0.21.0 step 6: its size at the scale then), valid if ma_kursor */
+    int ma_kursor;
+};
+
+struct klient {
+    int fd;               /* -1 = free slot */
+    uid_t uid;            /* expected sender (from the supervisor) */
+    int rola, apl;
+    unsigned long odrzucone;
+    int zalogowane;       /* rejection log lines written (rate limit) */
+    double od;            /* when it connected */
+    int niepowitany;      /* it has no WITAJ yet: the screen's size is not settled (main.c); nothing else goes to it */
+    int mial_okno;        /* it has shown a window before (focus stealing protection) */
+    int pamieta;          /* a zone (role STREFA): it got its disk when it started (0.10.0 step 5; its frame says so) */
+    struct zalegle zal;   /* what its full channel did not take yet (0.8.5 step 1, zalegle.h) */
+    unsigned long zal_log; /* zal.porzucone + zal.wazne when last logged */
+};
+
+struct pow {
+    int uzyta;
+    int kl;               /* client index */
+    uint32_t id;          /* the client's surface number 1..C1_POW_MAKS */
+    uint32_t okno;        /* global window id (windows only) */
+    int rodzaj;
+    int32_t x, y, w, h;
+    int widoczna, zmin, pokaz;
+    int srodek;           /* 0.28.0 (ADR 0101): a window in the middle of the screen, never moved (C1_POW_SRODEK) */
+    int klawisze;         /* 0.28.0: the shell's desktop layer takes the keys while no window has the keyboard */
+    int zaslonieta;       /* a zone's window (klatki_stref.c): its VMM heard that all of it is under another one */
+    double zaslona_t;     /* since when it is (c1_teraz, 0: it is not) */
+    const uint32_t *mem;
+    size_t rozmiar;
+    int polowa;           /* committed half, -1 = nothing yet */
+    int czeka_ramka;      /* 1: send RAMKA after compose; 2: after flip completes (overlay plane, 0.20.15) */
+    unsigned z;
+    /* 0.10.5 step 4 (rozmiar.c): a zone's window — the size ekran asked for (ROZMIAR; 0: none), the surface of that
+     * size the zone gave (shown from its first commit), maximized and the picture's rectangle before it */
+    int32_t zadany_w, zadany_h;
+    int po_skali; /* 0.21.0 step 3 (skala.c): an application's window — the scale changed, its next size is taken */
+    const uint32_t *nowa_mem;
+    size_t nowa_rozmiar;
+    int32_t nowa_w, nowa_h;
+    int maks;
+    struct prost przed;
+    int bufor;            /* 0.10.11 step 2 (strefa_bufor.c): a zone's window shows its buffer of the card 1..
+                           * C1_STREFA_BUFORY, 0: its own pixels */
+    /* 0.11.0 step 1 (pelny.c): the user's last gesture in a zone's window (c1_teraz, 0: none since its full screen);
+     * in full screen: the picture's rectangle and maximization from before */
+    double gest_t;
+    int pelny_maks;
+    struct prost przed_pelny;
+};
+
+/* A buffer of the card of a zone's window (0.10.11 step 2, ADR 0051): the dma-buf from its VMM, mapped read only from
+ * mapa_od (whole pages) — the picture at mapa + przes, w × h, krok bytes a row; for the layer of the card a framebuffer
+ * of it (warstwa.c). */
+struct bufor_strefy {
+    int fd;
+    const uint8_t *mapa;
+    size_t mapa_dl;
+    off_t mapa_od;
+    int32_t w, h, krok, przes;
+    int bez_sync;         /* DMA_BUF_IOCTL_SYNC not known to it (the test broker's memfd) */
+    uint32_t fb, uchwyt;  /* its framebuffer and handle in our card (0: none yet) */
+    int bez_warstwy;      /* the card refused it as a layer: always composed */
+    int sprawdzony;       /* a commit with it was tested (TEST_ONLY) */
+};
+
+struct stan {
+    int fd;
+    uint32_t crtc, zlacze;
+    uint32_t mm_szer, mm_wys; /* the screen's size from EDID (0 when unknown): the automatic scale (ADR 0089) */
+    struct drm_mode_modeinfo tryb;
+    struct drm_mode_modeinfo tryby[MAKS_TRYBOW_LISTY]; /* distinct modes, widest first; the first
+                                                        * C1_TRYBY_MAKS are offered */
+    int n_trybow, tryb_nr, tryb_zalecany; /* current and preferred, 1-based */
+    int nowy_tryb;          /* requested by Ustawienia, applied between frames (0: none) */
+    struct bufor buf[2];
+    int przedni, flip_w_toku, brak_flip;
+    uint32_t flip_nr;     /* the flips of this mode set (flip_dane): an event of an earlier one is nobody's */
+    int wlasny;           /* the laptop's own display (eDP, LVDS, DSI; a virtual machine's): under the lid */
+    const struct c1_rodzina_kart *karta; /* the card's row of C1_RODZINY_KART: its layer, how a zone's buffer is read */
+    int32_t W, H;
+    struct c1_obraz tlo, scena;
+    struct obszar nowe;   /* scene areas to recompose */
+    uint32_t kursor[2][C1_KURSOR_MAKS_SZER * C1_KURSOR_MAKS_WYS]; /* room for every scale (ADR 0089) */
+    uint32_t kursor_rozm[4][C1_KURSOR_MAKS_SZER * C1_KURSOR_MAKS_WYS]; /* resize shapes (0.10.5 step 4): C1_KURSOR_POZIOMO… */
+    struct c1_kursor_wymiary kursor_wym; /* the sprites' size and hotspots at the scale in force (skala.c) */
+    int ksztalt;               /* the cursor's shape now: C1_KURSOR_* */
+    int32_t x, y;         /* cursor hotspot */
+    float rx, ry;         /* sub-pixel motion remainder (pointer speed) */
+    int przyciski;        /* bit per C1_PRZYCISK_* held */
+    int wcisniety, zmiana, mody;
+    int przelaczanie;     /* Alt held since an Alt+Tab went to the shell (0.10.5 step 6): Tab, Esc, Alt's release go there */
+    int pod, chwyt, ciagniete, fokus; /* surface indices or -1 */
+    int strefa_okno, strefa_przycisk; /* the zone window with the pointer on its frame (-1) and the button lit
+                                       * there (STREFA_MINIMALIZUJ / _ZAMKNIJ, 0: none) — strefy.c, 0.10.0 step 3 */
+    int32_t ciag_dx, ciag_dy;
+    unsigned long ciag_klatki; /* frames when the drag started (log: cost of a drag) */
+    double ciag_cpu;           /* our CPU time then, s */
+    double ost_klatka;         /* when the last frame was composed (frame pacing without page flip) */
+    unsigned z_licznik;
+    uint32_t nastepne_okno;
+    int ust[C1_UST_MAKS + 1];
+    unsigned long klatki, klawisze, ruchy, przewiniecia, odrzucone, obcy;
+    struct klient kl[MAKS_KLIENTOW];
+    struct pow p[MAKS_POW];
+};
+
+extern struct stan s;
+
+/* scena.c */
+int przetnij(struct prost *a, const struct prost *b);
+void uszkodz(int32_t x, int32_t y, int32_t w, int32_t h);
+void uszkodz_pow(const struct pow *p);
+int widac(const struct pow *p);
+int kolejnosc(int *idx); /* visible surfaces bottom to top; returns how many */
+uint64_t flip_dane(int bufor); /* user_data of a page flip that shows this buffer */
+void zapisz_klatke(struct bufor *b, struct drm_clip_rect *zmiany, unsigned *n_zmian);
+void ramki_po_flipie(void); /* 0.20.15 (#28): RAMKA for overlay-plane windows once atomic flip completes */
+void sprawdz_sterownik(void);
+
+/* zapis.c — the settings saved in skarbiec */
+void ustawienia_wczytaj(void);
+void ustawienia_po_starcie(void);
+void ustawienia_zapisz(void);
+int ustawienia_fd(void);
+void ustawienia_odbierz(void);
+int ustawienia_czeka(void); /* the settings of the start have not come yet (0.8.1) */
+int ustawienia_zablokowane(void); /* 0.21.5: the vault is locked — the settings come after the password */
+void jezyk_zmiana(void);                               /* 0.28.0 (ADR 0100): a new language or theme is in force */
+void jezyk_od_nadzorcy(int32_t jezyk, int32_t motyw);  /* JEZYK from nadzorca: what grubenv says */
+void zglos_jezyk(void);                                /* main.c: JEZYK to nadzorca */
+void rozeslij_ustawienie(int k);                       /* okna.c: setting k to every client */
+void ustawienia_odblokowane(void); /* 0.21.5: nadzorca — the vault is open: read the settings again */
+void pokaz(void);
+void odbierz_drm(void);
+void zglos_obraz(void); /* main.c (0.10.9 step 2, S3): the first frame is on the screen — to nadzorca, once */
+
+/* zdjecie.c — the wallpaper photo (0.8.0 step 4, ADR 0032) */
+void zdjecie_wczytaj(void);
+void rysuj_tlo(int wariant); /* s.tlo: the photo (C1_TAPETA_ZDJECIE) or a painted variant */
+int tlo_odlozone(void);      /* 0.29.0: s.tlo is not painted — the vault is locked, the curtain covers all of it */
+const char *zdjecie_przyjmij(int kl, const struct c1_komunikat *m, int fd); /* closes fd; NULL or why rejected */
+
+/* okna.c */
+void wyslij(int kl, struct c1_komunikat m); /* never lost: waits in kl.zal while the channel is full */
+void wyslij_zalegle(int kl);                 /* the channel takes again (POLLOUT) */
+void loguj_zalegle(void);                    /* clients that do not keep up: counts, at most 2 lines a second */
+int powloka(void);
+int logowanie(void);
+const char *nazwa_roli(const struct klient *k);
+void zglos_okno(const struct pow *p, int stan);
+void aktywuj(int i);
+void rozlacz(int kl);
+int odbierz_klienta(int kl); /* 0 when the channel is closed */
+void ustawienie(int k, int32_t v);
+int znajdz_pow(int kl, uint32_t id);          /* the index of client kl's surface id, -1 */
+int panele(const struct klient *k);            /* the client may have panels (the shell, the password screen) */
+void odrzuc(int kl, const char *powod);        /* a message refused: logged (limited), the client warned */
+void na_wierzch(int i);
+void ustaw_fokus(int i);
+void minimalizuj(int i);
+void zamknij_okno(int i); /* asks its client to close it (C1_KOM_ZAMKNIJ) */
+
+/* opis.c — the screen's description for the tests (0.10.2 step 2, ADR 0045) */
+const char *opis_komunikat(int kl, const struct c1_komunikat *m, int fd); /* OPIS / OPIS_PYTANIE: NULL or why refused */
+void opis_klienci(void);   /* a client came or went: C1_UST_OPIS = 1 while a test client is connected */
+void opis_pow_koniec(int i); /* surface i is gone: its elements too */
+struct c1_opis_el;
+/* One record of the answer, (x, y, w, h) cut to the screen: 1, or 0 when nothing of it is on the screen. */
+int opis_rekord(struct c1_opis_el *e, int rodzaj, unsigned stan, uint32_t okno, int32_t x, int32_t y, int32_t w,
+                int32_t h, const char *nazwa);
+
+/* zabezpieczenia.c — the security screen, Ctrl+Alt+Del (0.13.0 step 6, ADR 0061) */
+struct c1_zdarzenie;
+int zabezpieczenia(void);                         /* the shell's security screen while it shows, else -1 */
+int zab_ctrl_alt_del(const struct c1_zdarzenie *z); /* 1: Ctrl+Alt+Del (or its Delete going up) — taken, to the shell */
+int zab_klawisz(const struct c1_zdarzenie *z);    /* 1: the security screen shows — the key went to it */
+void zab_zaslona(const struct prost *r);          /* the scene under the security screen darkened, inside r */
+
+/* kurtyna.c — over the desktop while the password is missing (0.29.0, ADR 0110): the curtain, the panel, the dark */
+void kurtyna_start(void);               /* before the first frame: a locked vault — out of the dark, the curtain down */
+void kurtyna_po_starcie(void);          /* the first frame is on the screen: out of the dark */
+void kurtyna_magazyn(void);             /* the vault said that it is locked / it is open now */
+void kurtyna_blokada(int zablokuj);     /* BLOKADA from nadzorca: the session locked over its windows / open again */
+int kurtyna_zablokowane(void);          /* input only for the password screen */
+int kurtyna_zaslania(void);             /* nothing of the desktop can be seen */
+int kurtyna_rysuje(void);               /* any of the three is on the screen: no layer of the card */
+int kurtyna_bez_kursora(void);          /* the dark: no cursor over it */
+void kurtyna_nowy_rozmiar(void);        /* another mode: its picture again */
+void kurtyna_panel(void);               /* the password screen's surface shows for the first time */
+int kurtyna_panel_odchodzi(const struct pow *p); /* it is gone: 1 — its memory is the curtain's now (it fades) */
+int kurtyna_panel_pod(void);            /* the password screen's surface on the screen, -1: none */
+void kurtyna_pusc_wszystko(void);       /* what the windows had of the user's hand ends (a lock, sleep) */
+void kurtyna_ciemnosc(int ciemno, double czas); /* the picture into the dark / out of it */
+int kurtyna_ciemno(void);               /* it is quite dark */
+void kurtyna_rysuj(const struct prost *r);          /* the curtain and the panel, into the scene inside r */
+void kurtyna_ciemnosc_rysuj(const struct prost *r); /* the dark, over everything */
+int kurtyna_czas_ms(void);
+
+/* sen_ekran.c — the picture and sleep (0.29.0, ADR 0109) */
+void sen_ekran(int zgas, int od_nowa);  /* SEN from nadzorca */
+int sen_ekran_zgaszony(void);           /* the display is off: nothing composed, no input */
+void sen_ekran_klatka(void);            /* a frame is about to be composed */
+void sen_ekran_krok(void);              /* the loop: the black frame is shown — the display off, nadzorca told */
+void sen_ekran_pokazany(void);          /* the card has shown a frame */
+int sen_ekran_czas_ms(void);            /* how soon the loop must come back, -1: no need */
+int sen_ekran_dotyk(const struct c1_zdarzenie *z);   /* every input event; 1: the display is off, it is for nobody */
+int sen_ekran_klawisz(const struct c1_zdarzenie *z); /* 1: the sleep or the power key of a keyboard */
+
+/* wylaczanie.c — the screen "Wyłączanie" (0.10.7 step 6, T7) */
+void wylaczanie_start(int restart);         /* WYLACZANIE from nadzorca: from now on until the end */
+int wylaczanie_trwa(void);
+const char *wylaczanie_napis(void);         /* its text: the panel's name in the screen's description */
+void wylaczanie_rysuj(const struct prost *r); /* over everything in the damaged rectangle r of the scene */
+int wylaczanie_czas_ms(void);               /* ms until the dots move again (damages them when it is time); -1: none */
+
+/* strefy.c — the frame of a zone's window (0.10.0, ADR 0042); the sessions from nadzorca (0.10.0 step 5) */
+void strefy_sesje(const struct c1_komunikat *k);              /* STREFY_STAN, STREFA_NAZWA on the control channel */
+int strefa_pamieta(int nr);                                   /* zone nr remembers (as nadzorca said last) */
+enum { STREFA_RAMKA = 1, STREFA_TYTUL, STREFA_MINIMALIZUJ, STREFA_ZAMKNIJ, STREFA_MAKSYMALIZUJ,
+       STREFA_GLOSNIK, STREFA_MIKROFON, STREFA_PLIKI }; /* where on the frame (0.12.0 step 3: the speaker of a session that plays; 0.13.5
+                                          * step 2: the sign of its microphone) */
+#define STREFA_BRZEG 16 /* | K_* edges: a grip of the frame (0.10.5 step 4, rozmiar.c) */
+int okno_strefy(const struct pow *p);
+struct prost strefa_obszar(const struct pow *p);              /* the window with C1's frame around it */
+int32_t strefa_nad(void);                                     /* how far the frame reaches above the picture */
+void strefa_ramka(const struct pow *p, const struct prost *r);   /* into the scene inside r, before the window */
+/* 0.20.0 (ADR 0086, strefy_kolor.c): the bar in the colour of the app — a new frame of window i; the bar's colour now
+ * (0: none sampled yet — the theme's); how soon the main loop must come back (-1: no need). */
+void strefy_kolor_klatka(int i);
+int strefy_kolor(int i, uint32_t *kolor);
+int strefy_kolor_czas_ms(void);
+int strefa_trafienie(const struct pow *p, int32_t x, int32_t y); /* STREFA_* or 0 */
+const char *strefa_sesja(const struct pow *p);                /* the session's name of zone window p ("" none) */
+void strefa_najechanie(int i, int co);                        /* the pointer on part co of window i's frame (-1, 0) */
+void strefa_wcisniecie(int i, int co);
+
+/* rozmiar.c — resizing and maximizing a zone's window (0.10.5 step 4, T12–T14, D8) */
+enum { K_LEWA = 1, K_PRAWA = 2, K_GORA = 4, K_DOL = 8 };
+struct prost obszar_roboczy(void);          /* the screen without the top and the bottom bar (T13) */
+int rozmiar_brzeg(const struct pow *p, int32_t x, int32_t y); /* the frame's edges there: K_* bits, 0 none */
+int rozmiar_ksztalt(int kraw);              /* the cursor over those edges: C1_KURSOR_* */
+void rozmiar_przelacz(int i);               /* maximize / restore window i */
+int rozmiar_tytul(int i);                   /* a press on its title bar: 1 when a double click toggled it */
+void rozmiar_nowe_okno(int i);              /* its first commit: the session's saved size */
+void rozmiar_sesji(int kl);                 /* 0.30.0: that size to the VMM with its greeting (OKNO_SESJI) */
+void rozmiar_start(int i, int kraw);        /* a press on a grip */
+int rozmiar_trwa(void);
+void rozmiar_ruch(void);
+void rozmiar_koniec(void);                  /* released: the zone gets the size */
+void rozmiar_usun(int i);                   /* window i gone (-1: any): the outline goes, no size sent */
+void rozmiar_rysuj(const struct prost *k);  /* the outline, into the scene inside k (last) */
+void rozmiar_sprawdz(void);                 /* the work area changed: maximized windows follow, the others stay under
+                                             * the top bar */
+void rozmiar_dopasuj(int i);                /* window i into the work area (0.21.0 step 6: new, or grown with a new scale) */
+void rozmiar_pelny(int i, int tak);         /* 0.11.0 step 1: window i into the full screen / back to its size */
+
+/* pelny.c — the full screen of a zone's window (0.11.0 step 1, D1: sketch A) */
+int pelny_jest(const struct pow *p);        /* p is the window in full screen */
+int pelny_trwa(void);                       /* a window is in full screen now */
+int pelny_rysuje(void);                     /* C1 draws over it now (the pill or its bar) */
+void pelny_prosba(int i, int a);            /* PELNY_EKRAN a of window i (from its VMM) */
+void pelny_koniec(const char *powod);       /* C1 ends the full screen (the window back to its size) */
+void pelny_gest(int i);                     /* a press or a key went to window i */
+void pelny_fokus(int i);                    /* the focus goes to window i (-1) */
+void pelny_usun(int i);                     /* surface i is gone */
+int pelny_wskaznik(void);                   /* the pointer moved: 1 when it is on C1's bar */
+void pelny_klik(void);                      /* a press on C1's bar */
+int pelny_czas_ms(void);                    /* how soon the loop must come back, -1: no need */
+void pelny_rysuj(const struct prost *k);    /* the pill or C1's bar, into the scene inside k */
+
+/* strefy_dzwiek.c — the speaker on a session's bar (0.12.0 step 3, D6: A) */
+struct c1_motyw;
+void strefa_dzwiek(const struct c1_komunikat *m); /* STREFA_DZWIEK from the shell: which session plays, muted */
+int strefa_gra(const struct pow *p);              /* the session of zone window p plays */
+int32_t strefa_glosnik_rysuj(struct c1_obraz *o, const struct pow *p, int32_t x0, int32_t y0, int32_t tx, int32_t ty,
+                             int32_t kon, const struct c1_motyw *m, int fokus); /* into the bar; the text's next x */
+int strefa_glosnik_pod(int i, int32_t x, int32_t y); /* STREFA_GLOSNIK / STREFA_MIKROFON of window i under (x, y), or 0 */
+void strefa_glosnik_klik(int i, int co);           /* STREFA_WYCISZ to the shell (co: which of the two) */
+int strefa_glosnik_opis(struct c1_opis_el *el, int n, int i); /* their records for the screen's description (0..2) */
+
+/* glosnosc.c — the pill of the volume keys (0.12.0 step 2, D4: A) and of the brightness keys (0.23.0) */
+void glosnosc_pokaz(const struct c1_komunikat *m); /* GLOSNOSC_POKAZ from the shell */
+void jasnosc_pokaz(int32_t procent);               /* a brightness key: the pill with the brightness */
+int glosnosc_widac(void);                   /* it shows now */
+int glosnosc_czas_ms(void);                 /* how soon the loop must come back (it goes), -1: no need */
+void glosnosc_rysuj(const struct prost *k); /* into the scene inside k, over the windows and panels */
+int glosnosc_opis(struct c1_opis_el *el, int n); /* its records for the screen's description (0..2) */
+
+/* jasnosc.c — the screen's brightness (0.23.0, ADR 0092): the backlight's file from nadzorca, C1_UST_JASNOSC */
+struct c1_zdarzenie;
+int jasnosc_jest(void);                                              /* a backlight to drive */
+void jasnosc_podswietlenie(const struct c1_komunikat *k, int fd);    /* PODSWIETLENIE from nadzorca (fd: its file) */
+void jasnosc_ustaw(int32_t procent);                                 /* C1_JASNOSC_MIN..100: written, sent to all */
+int jasnosc_klawisz(const struct c1_zdarzenie *z); /* a brightness key: stepped, the pill; 1 when it was one */
+
+/* przeciaganie.c — dragging files between windows (0.11.0 step 4, ADR 0052 T6) */
+void przeciaganie_komunikat(int kl, int i, const struct c1_komunikat *m); /* PRZECIAGANIE, _CEL (refused: odrzuc) */
+void przeciaganie_ruch(void);               /* the pointer moved while a client holds it */
+void przeciaganie_puszczenie(void);         /* the left button went up (after PUSZCZENIE to the holder) */
+void przeciaganie_usun(int i);              /* surface i is gone */
+void przeciaganie_przerwij(void);           /* Ctrl+Alt+Del: a drag ends, nothing dropped */
+int przeciaganie_rysuje(void);              /* ekran draws the sign at the pointer now */
+void przeciaganie_rysuj(const struct prost *k); /* the sign, into the scene inside k */
+
+/* schowek.c — the clipboard (0.11.0 step 5, ADR 0052 T8, D5: A) */
+void schowek_gest(int i);                   /* the user's key or press went to surface i */
+void schowek_komunikat(int kl, int i, const struct c1_komunikat *m, int fd); /* SCHOWEK_USTAW (+ memfd), SCHOWEK_DAJ */
+void schowek_do_strefy(int i);              /* Ctrl+V goes to zone window i: its VMM gets the text first */
+int schowek_notka(const struct pow *p);     /* "Wklejono z: …" on its frame: the zone (0: none) */
+int schowek_czas_ms(void);                  /* how soon the note goes (-1: none) */
+void schowek_usun(int i);                   /* surface i is gone */
+void schowek_wyczysc(void);                 /* C1 powers off */
+
+/* powierzchnie.c */
+void nowa_pow(int kl, const struct c1_komunikat *m, int fd); /* POWIERZCHNIA: checked, mapped, placed */
+void zatwierdz(int kl, const struct c1_komunikat *m);        /* ZATWIERDZ: the damaged part to compose */
+void miejsce_okna(const struct pow *p, int32_t w, int32_t h, int32_t *x, int32_t *y); /* where a w x h picture opens */
+
+/* gladzik.c (0.30.0, ADR 0115): the touchpad as the user set it (C1_UST_GLADZIK) */
+struct c1_zdarzenie;
+float gladzik_predkosc(void);  /* pixels for one unit of its motion */
+int gladzik_klika(void);       /* a tap is a click */
+int gladzik_kierunek(void);    /* 1: the content goes with the fingers, -1: against them */
+void gladzik_przewija(int i);  /* the fingers scroll surface i (-1: none) */
+void gladzik_palce(const struct c1_zdarzenie *z);      /* they touched the pad, or let go while they scrolled */
+void gladzik_szczypanie(const struct c1_zdarzenie *z);
+void gladzik_gest(const struct c1_zdarzenie *z);
+void gladzik_stop(void);       /* the scrolling that runs on ends */
+void gladzik_krok(void);       /* its next step, when it is time */
+int gladzik_czas_ms(void);     /* ms to it, -1: none */
+/* animacje.c — windows come and go (0.30.0, ADR 0113) */
+void animacja_wejscie(int i);       /* window i is shown now (new, or back from the bar): it comes up */
+void animacja_slad(int i, int zmiana); /* window i goes, or (zmiana) shows another picture next: the one on the screen fades */
+void animacja_usun(int i);          /* surface i is gone or hidden */
+void animacje_koniec(void);         /* everything stands at once (the screen's mode changes) */
+int animacja_trwa(void);            /* something moves: nothing on the card's layer */
+int animacja_wchodzi(int i);        /* surface i is seen through */
+void animacje_klatka(void);         /* a frame begins */
+void animacja_wejscie_rysuj(int i, const struct prost *r, void (*rysuj)(int i, const struct prost *r));
+void animacja_slad_rysuj(const struct prost *r); /* over the windows and the panels */
+int animacje_czas_ms(void);         /* how soon the loop must come back, -1: nothing moves */
+
+/* wskaznik.c */
+struct c1_zdarzenie;
+int pod_kursorem(int *ramka); /* the surface under the pointer (-1); *ramka: STREFA_* on a zone's frame, else 0 */
+void zastosuj(const struct c1_zdarzenie *z);
+void wskaznik_puszczony(void); /* the security screen comes: grabs, moves, resizes and drags of windows end */
+void wskaznik_od_nowa(void);   /* what is under the pointer changed without its move (a lock) */
+void klawisze_strefy(void);    /* the zone with the focus: every key its guest saw go down goes up */
+void klawisze_koniec(void);    /* a lock, sleep: that, the switcher of Alt+Tab goes, no modifier is held */
+
+/* strefy_pliki.c — the button "Pliki" in the middle of a zone's bar (0.28.5, ADR 0104) */
+struct c1_motyw;
+void strefa_pliki_rysuj(const struct pow *p, const struct prost *k, const struct c1_motyw *m); /* m: the bar's colours */
+int32_t strefa_pliki_lewa(const struct pow *p); /* where the title must end: interface px of the frame (INT32_MAX: no button) */
+int strefa_pliki_pod(const struct pow *p, int32_t x, int32_t y);
+void strefa_pliki_klik(int i);
+int strefa_pliki_opis(struct c1_opis_el *el, int n, int i); /* its record for the screen's description (0..1) */
+void strefa_pliki_gest(int i);                 /* the user clicked or pressed a key in surface i */
+void strefa_pliki_komunikat(int kl, const struct c1_komunikat *m); /* STREFA_PLIKI_STAN, STREFA_GEST, STREFA_UPUSC of the shell */
+int strefa_pliki_czas_ms(void);                /* ms until "Zapisano w Plikach" goes (damages the bar when it is time); -1 */
+void strefa_pliki_koniec(int nr);              /* its window is gone */
+
+/* strefa_bufor.c — a zone's window from buffers of the card (0.10.11 step 2, ADR 0051) */
+void strefa_bufory_start(void);
+void strefa_bufory_zwolnij(int i);                    /* surface i is gone */
+struct bufor_strefy *strefa_bufor(int i);             /* the buffer surface i shows, NULL: its own pixels */
+const char *strefa_bufor_przyjmij(int kl, const struct c1_komunikat *m, int fd); /* STREFA_BUFOR: NULL or why refused */
+const char *strefa_obraz(int kl, const struct c1_komunikat *m);                  /* STREFA_OBRAZ */
+void strefa_bufor_skladaj(const struct pow *p, const struct bufor_strefy *b, const struct prost *k);
+
+/* warstwa.c — the layer of the card for a zone's window seen whole (0.10.11 step 2, ADR 0051 T3, D4: A) */
+void warstwa_start(void);           /* after the output is chosen: atomic, an overlay plane and the cursor's */
+int warstwa_pokazuje(int i);        /* surface i's picture (its band) is on the layer now */
+int warstwa_poza(int i, const struct prost *r, struct prost cz[2]); /* the parts of r the scene composes from surface
+                                                                     * i's buffer: all of r, or what is outside its band */
+void warstwa_do_sceny(int i);       /* 0.30.0: what the layer shows of surface i, into the scene too */
+void warstwa_zmiana(void);          /* a new frame is needed (a buffer changed while on the layer) */
+void warstwa_zapomnij(struct bufor_strefy *b); /* its framebuffer goes (off the layer first) */
+void warstwa_przed_klatka(void);    /* pokaz: what goes on the layer this frame — damages what leaves it */
+int warstwa_kursor(void);           /* the cursor is on the cursor's plane this frame (not drawn in the buffer) */
+int warstwa_moze_bez_glownej(void); /* 1 when overlay plane is active and cursor is not drawn into primary buffer */
+int warstwa_wymiana(int tylny, int bez_glownej); /* atomic flip (bez_glownej: overlay+cursor only, 1=fallback); 0/-1 */
+void warstwa_wylacz(void);          /* before a mode set: every layer off (waits) */
+
+/* klatki_stref.c — the frames the zones need not draw (0.25.12, ADR 0096) */
+int klatki_stref_lita(int i, struct prost *o); /* what surface i covers completely (0: nothing certain) */
+int klatki_stref_czas_ms(void);     /* covered zone windows told to their VMMs; how soon again (-1: no need) */
+void klatki_stref_limit(int32_t na_s); /* KLATKI_STREF from nadzorca: the zones' refresh, 0 as the screen */
+int32_t klatki_stref_hz(int32_t hz);   /* the refresh a zone hears in WITAJ */
+
+/* pomiar.c — the measurement (0.10.11 step 1, plan T1) */
+void pomiar_skladanie(uint64_t us); /* one composition of the scene */
+void pomiar_zapis(uint64_t us);     /* the scene into the card's buffer */
+void pomiar_wymiana(int koniec);    /* the page flip asked (0) / done (1) */
+void pomiar_loguj(void);            /* the loop: the line every 10 s while a zone's window is open */
+int pomiar_czas_ms(void);           /* ms until the next 10 s log (-1 when no zone frames wait to be logged) */
+void pomiar_bufor(uint64_t czekanie_us, uint64_t odczyt_us); /* 0.18.1: a zone's buffer composed by the processor */
+void pomiar_warstwa(void);          /* 0.18.1: a frame with a zone's window on the layer of the card */
+
+/* drm.c */
+int drm(int fd, unsigned long req, void *arg);
+double czas_procesora(void); /* CPU time of this process, s */
+void wybierz_wyjscie(void);
+/* The automatic scale of this screen in its mode (c1_skala_auto, ADR 0089 point 3), logged, into
+ * s.ust[C1_UST_SKALA_AUTO] (0.21.0 step 8: in force when the user's choice is "automatic"). */
+void skala_automat(void);
+/* 0.21.0 step 3 (ADR 0089): WITAJ to a client, the scale in force just before it (main.c); the scale in force after
+ * C1_UST_SKALA or the mode changed — every client gets WITAJ again when `witaj_teraz` (after a mode change the caller
+ * sends it), an application's window may come again in any size (skala.c). skala_start: the scale in force before
+ * the first frame (step 8: the saved choice, or the automat; a step that does not fit the screen goes down). */
+void witaj(int kl);
+void skala_przestaw(int witaj_teraz);
+void skala_start(void);
+/* skala.c, 0.21.0 step 6: ekran's own elements at the scale in force — an interface length in screen px (rounded like
+ * c1_na_ekran), a screen length in interface px (covering it), the interface rectangle (x, y, w, h) of an element whose
+ * origin is the screen point (ex, ey), on the screen. The cursor's sprites at the scale (s.kursor_wym). */
+int32_t na_ekran(int32_t v);
+int32_t na_interfejs(int32_t v);
+struct prost na_ekranie(int32_t ex, int32_t ey, int32_t x, int32_t y, int32_t w, int32_t h);
+int32_t szer_tekstu(enum c1_cz cz, const char *t); /* a text's width in interface px, drawn at the scale in force */
+void kursor_przygotuj(void);
+/* An element ekran draws itself (a frame, a pill, an outline) into the part k of the scene being composed: f draws it
+ * in interface px into o with the element's origin at (x, y) of o; ekran's process has the scale in force while f
+ * runs. Only the pixels of k inside `zasieg` (screen px: all the element may touch) change. */
+typedef void (*rysuj_elementu)(struct c1_obraz *o, int32_t x, int32_t y, const void *dane);
+void element_rysuj(const struct prost *k, struct prost zasieg, int32_t ex, int32_t ey, rysuj_elementu f,
+                   const void *dane);
+/* The same for an element that shows only around `wew` (inside `zew`: a frame around a picture, an outline): four
+ * strips that do not overlap, nothing of the middle. */
+void element_pasy(const struct prost *k, struct prost zew, struct prost wew, int32_t ex, int32_t ey, rysuj_elementu f,
+                  const void *dane);
+int utworz_bufor(struct bufor *b, uint32_t w, uint32_t h);
+int ustaw_crtc(uint32_t fb, const struct drm_mode_modeinfo *tryb);
+int zmien_tryb(int nr);
+/* 0.25.12: the first picture `fb` in the resolution in force at the chosen refresh rate; 0, -1: the card shows nothing */
+int pokaz_tryb(uint32_t fb, int nr);
+int tryb_odswiezania(int32_t hz[C1_ODSW_MAKS]); /* the rates of the resolution in force, how many */
+void odswiezanie_przestaw(void); /* C1_UST_ODSWIEZANIE changed: the mode again, when it is another one */
+
+#endif

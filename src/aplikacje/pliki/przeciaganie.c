@@ -1,0 +1,493 @@
+/* C1 Pliki — dragging (0.8.2 step 6, L24 phase A; the owner's sketch of 2026-11-12): what is selected (or the row
+ * pressed) is dragged with the left button onto a folder of the list, a place on the left (a standard folder, Kosz,
+ * the stick); at the pointer a card with the name and the count, under it the sign of what a drop does — the table of
+ * rules in przybornik decides it (c1_przeciaganie: move, into Kosz, back from Kosz, an import from the stick, or why
+ * not; 0.30.0: a copy onto the stick). After the drop: the action (zbiorczo.c, import.c, na_pendrive.c), or first the window of a question (D8: more than one
+ * entry, a folder with something inside; a name taken in the target) or of a refusal. The Delete key and "Usuń" ask
+ * the same table (usun_zaznaczone). Between windows (0.11.0 step 4, ADR 0052; D6: A): ekran leads it — out of this
+ * window ekran tells where it was dropped (the desktop, Kosz on it, a browser session: przec_koniec) and Pliki does it;
+ * a file of the desktop dragged over this window comes as UPUSZCZANIE (przec_obcy): Pliki draws it and does it. With
+ * Ctrl: a copy (kopia.c). Names never reach the log — only counts and kinds. Part of Pliki (pliki.h). */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "c1_jezyk.h"
+#include "c1_log.h"
+#include "c1_przeciaganie.h"
+#include "c1_teraz.h"
+#include "pliki.h"
+
+static struct {
+    int wcisniety, ciagnie, wiersz, miejsce, zrodlo, n;
+    int obcy;                 /* 0.11.0 step 4: a file of the desktop over this window (ekran's UPUSZCZANIE) */
+    int poza;                 /* the pointer is over another window or the desktop (ekran's GDZIE): that one draws */
+    int kopia;                /* Ctrl held: a copy (D6: A) */
+    double czeka_koniec;      /* dropped outside: ekran says where (przec_koniec) until then (c1_teraz, 0: no) */
+    uint32_t skad;            /* the folder what is dragged lies in */
+    int32_t x, y, px, py;     /* where it was pressed; the pointer now */
+    uint32_t glowny;          /* the entry the card shows (the one pressed) */
+    uint32_t id[C1_DOK_MAKS]; /* what is dragged */
+    int cel, cel_wiersz, cel_miejsce, cel_pendrive; /* cel_pendrive: the stick's number (0.30.0) */
+    uint32_t cel_folder;
+    char cel_nazwa[C1_DOK_NAZWA];
+    struct c1_prz_ocena oc;
+} p = { .cel_wiersz = -1, .cel_miejsce = -1 };
+static struct { /* the action waiting for the answer of the window */
+    int dzialanie, n;
+    uint32_t folder, id[C1_DOK_MAKS];
+} czeka;
+static int przeciagane_foldery(void);
+static uint32_t posortowane[C1_DOK_MAKS];
+static int n_posortowanych;
+
+/* c1: napis do logu */
+static const char *const dzialania[] = { "nic", "przenieś", "do Kosza", "przywróć", "import", "odmowa", "kopiuj",
+                                         "do sesji", "na pendrive" };
+#define KONIEC_S 3.0 /* ekran tells where a drop outside went within this long */
+
+int przec_trwa(void)
+{
+    return p.ciagnie;
+}
+
+int przec_cel_wiersz(int i)
+{
+    return p.ciagnie && p.oc.dzialanie != C1_PD_NIC && p.oc.dzialanie != C1_PD_ODMOWA && i == p.cel_wiersz;
+}
+
+int przec_cel_miejsca(int mj)
+{
+    return p.ciagnie && p.oc.dzialanie != C1_PD_NIC && p.oc.dzialanie != C1_PD_ODMOWA && mj == p.cel_miejsce;
+}
+
+/* ---- the folders of the user's files (what skarbiec checks again) ---- */
+
+static int porownaj(const void *a, const void *b)
+{
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+static int ciagniety(uint32_t id)
+{
+    return bsearch(&id, posortowane, (size_t)n_posortowanych, sizeof id, porownaj) != NULL;
+}
+
+/* User folders above `f` and `f` itself (a standard folder: 0). */
+static int glebokosc(uint32_t f)
+{
+    int g = 0;
+    for (const struct c1_dok_wpis *w; f > C1_FOLDERY_MAKS && (w = wpis(f)) != NULL && g <= C1_DOK_GLEBOKOSC; f = w->rodzic)
+        g++;
+    return g;
+}
+
+/* The entry dragged that `id` is, or lies inside (0: none). */
+static uint32_t w_ciagnietym(uint32_t id, int od_rodzica)
+{
+    const struct c1_dok_wpis *w = wpis(id);
+    for (int krok = 0; w != NULL && krok <= C1_DOK_GLEBOKOSC + 1; krok++) {
+        if ((krok > 0 || !od_rodzica) && ciagniety(w->id))
+            return w->id;
+        w = wpis(w->rodzic);
+    }
+    return 0;
+}
+
+/* One pass over the user's files: the levels of folders the entries dragged take, what lies inside them. */
+static void drzewo(struct c1_prz_co *c, int *wysokosc)
+{
+    *wysokosc = 0;
+    c->w_srodku = 0;
+    for (int i = 0; i < n_wpisow; i++) {
+        uint32_t d = w_ciagnietym(wpisy[i].id, 1);
+        if (d == 0)
+            continue;
+        c->w_srodku++;
+        if (wpisy[i].rodzaj == C1_DOK_FOLDER && glebokosc(wpisy[i].id) - glebokosc(d) + 1 > *wysokosc)
+            *wysokosc = glebokosc(wpisy[i].id) - glebokosc(d) + 1;
+    }
+}
+
+/* What the table says about entries `id` (n) from `zrodlo` dropped on `cel` (`folder`, `nazwa`). */
+static void ocen(const uint32_t *id, int n, int zrodlo, int cel, uint32_t folder, const char *nazwa, struct c1_prz_ocena *o)
+{
+    struct c1_prz_co c;
+    int wysokosc = 0;
+    const struct c1_dok_wpis *(*jaki)(uint32_t) = zrodlo == C1_PZ_PENDRIVE ? wpis_tu : wpis; /* the desktop's: not here */
+    const struct c1_dok_wpis *g = jaki(id[0]);
+    memset(&c, 0, sizeof c);
+    c.zrodlo = zrodlo;
+    c.cel = cel;
+    c.ile = n;
+    c.cel_nazwa = cel == C1_PC_FOLDER || cel == C1_PC_PENDRIVE ? nazwa : NULL;
+    c.tylko_odczyt = cel == C1_PC_PENDRIVE && !c1_pen_zapisywalny(nosniki[p.cel_pendrive].system);
+    c.nazwa = zrodlo == C1_PZ_STALY ? c1_t(c1_folder_nazwa(id[0])) : g != NULL ? g->nazwa : "";
+    c.wolne_mb = miejsce_calosc > 0 ? miejsce_calosc - miejsce_zajete : -1;
+    c.kopia = p.kopia;
+    n_posortowanych = n;
+    memcpy(posortowane, id, (size_t)n * sizeof id[0]);
+    qsort(posortowane, (size_t)n, sizeof posortowane[0], porownaj);
+    for (int i = 0; i < n; i++) {
+        const struct c1_dok_wpis *w = jaki(id[i]);
+        c.folderow += w != NULL && w->rodzaj == C1_DOK_FOLDER;
+        c.bajty += w != NULL && w->rodzaj == C1_DOK_PLIK ? w->rozmiar : 0;
+    }
+    if (zrodlo == C1_PZ_FOLDER || zrodlo == C1_PZ_KOSZ || zrodlo == C1_PZ_PULPIT) {
+        drzewo(&c, &wysokosc);
+        c.w_siebie = cel == C1_PC_FOLDER && w_ciagnietym(folder, 0) != 0;
+        c.za_gleboko = cel == C1_PC_FOLDER && glebokosc(folder) + wysokosc > C1_DOK_GLEBOKOSC;
+        c.ten_sam = cel == C1_PC_FOLDER && ((zrodlo == C1_PZ_FOLDER && folder == p.skad) ||
+                                            (zrodlo == C1_PZ_PULPIT && folder == C1_FOLDER_PULPIT));
+    }
+    c1_prz_ocen(&c, o);
+}
+
+/* ---- while dragging ---- */
+
+void przec_wcisniecie(int32_t x, int32_t y, int wr, int mj)
+{
+    p.wcisniety = (wr >= 0 || (mj >= 0 && mj < C1_FOLDERY_MAKS)) && edycja.id == 0 && !importuje && !zbiorczo_trwa();
+    p.x = x;
+    p.y = y;
+    p.wiersz = wr;
+    p.miejsce = wr >= 0 ? -1 : mj;
+    p.ciagnie = 0;
+}
+
+static const struct c1_dok_wpis *przeciagany(int i)
+{
+    return p.zrodlo == C1_PZ_STALY ? NULL : p.zrodlo == C1_PZ_PENDRIVE ? wpis_tu(p.id[i]) : wpis(p.id[i]);
+}
+
+/* 0.30.0: the applications that open the one file dragged (0: none, more files, a folder) — their windows take it. */
+static int32_t otworza(void)
+{
+    const struct c1_dok_wpis *w = p.n == 1 && p.zrodlo != C1_PZ_KOSZ ? przeciagany(0) : NULL;
+    return w != NULL && w->rodzaj == C1_DOK_PLIK ? c1_dok_maska(w->typ) : 0;
+}
+
+static void zacznij(void)
+{
+    if (p.wiersz >= 0) {
+        uint32_t id = wiersz_wpisu(p.wiersz)->id;
+        if (!c1_zazn_jest(&zazn, id)) { /* a row not selected: only it is dragged */
+            zaznacz_jeden(id);
+            szczegoly_zadaj(id);
+        }
+        p.glowny = id;
+        p.n = zazn.n;
+        memcpy(p.id, zazn.id, (size_t)zazn.n * sizeof zazn.id[0]);
+        p.zrodlo = tu.pendrive ? C1_PZ_PENDRIVE : tu.kosz ? C1_PZ_KOSZ : C1_PZ_FOLDER;
+    } else { /* a standard folder from the left: the table says why not */
+        p.glowny = p.id[0] = (uint32_t)p.miejsce + 1;
+        p.n = 1;
+        p.zrodlo = C1_PZ_STALY;
+    }
+    p.ciagnie = 1;
+    p.cel = 0;
+    p.poza = p.obcy = 0;
+    p.skad = tu.folder; /* where they lie (also for a drop outside: przec_koniec) */
+    klik_zapomnij();
+    /* 0.11.0 step 4: ekran may lead it out of the window (the stick's and the standard folders' only to be refused) */
+    c1_wyslij(&apl.k, c1_komunikat_nowy(C1_KOM_PRZECIAGANIE, apl.okno.id, p.zrodlo, p.n, przeciagane_foldery(),
+                                        p.zrodlo == C1_PZ_FOLDER || p.zrodlo == C1_PZ_KOSZ ? (int32_t)p.glowny : 0,
+                                        p.zrodlo == C1_PZ_FOLDER ? (int32_t)tu.folder : 0));
+    c1_wyslij(&apl.k, c1_komunikat_nowy(C1_KOM_PRZECIAGANIE_APL, apl.okno.id, otworza(), 0, 0, 0, 0));
+    c1_log(TAG, "przeciąganie: start — %d elementów (%s)", p.n,
+           p.zrodlo == C1_PZ_STALY ? "folder stały" : p.zrodlo == C1_PZ_KOSZ ? "Kosz" : p.zrodlo == C1_PZ_PENDRIVE ? "Pendrive" : "folder");
+}
+
+/* Folders among what is dragged (the stick's are counted too). */
+static int przeciagane_foldery(void)
+{
+    int f = 0;
+    for (int i = 0; i < p.n; i++) {
+        const struct c1_dok_wpis *w = przeciagany(i);
+        f += p.zrodlo == C1_PZ_STALY || (w != NULL && w->rodzaj == C1_DOK_FOLDER);
+    }
+    return f;
+}
+
+/* What lies under (x, y): a place on the left, or a folder of the list that is not dragged itself; for a file of the
+ * desktop (0.11.0 step 4) also the list itself — the folder shown. */
+static void cel_pod(int32_t x, int32_t y)
+{
+    int mj = miejsce_pod(x, y), wr = wiersz_pod(x, y), cel = 0, nosnik = tu.pendrive;
+    uint32_t f = 0;
+    const char *nazwa = "";
+    const struct c1_dok_wpis *w = wr >= 0 ? wiersz_wpisu(wr) : NULL;
+    if (mj >= 0 && mj < C1_FOLDERY_MAKS) {
+        cel = C1_PC_FOLDER;
+        f = (uint32_t)mj + 1;
+        nazwa = c1_t(c1_folder_nazwa(f));
+    } else if (mj >= 0) {
+        cel = mj == C1_FOLDERY_MAKS ? C1_PC_KOSZ : C1_PC_PENDRIVE;
+        nosnik = mj == C1_FOLDERY_MAKS ? 0 : pen_nr(mj - C1_FOLDERY_MAKS - 1); /* its main folder */
+        nazwa = nosnik != 0 ? pen_nazwa(nosnik) : "";
+    } else if (w != NULL && w->rodzaj == C1_DOK_FOLDER && !tu.kosz && !c1_zazn_jest(&zazn, w->id)) {
+        cel = tu.pendrive ? C1_PC_PENDRIVE : C1_PC_FOLDER;
+        f = w->id;
+        nazwa = w->nazwa;
+    } else if (p.obcy && mj < 0 && x >= LISTA_X && y >= WIERSZE_Y - 40) { /* the list: the place shown */
+        cel = tu.pendrive ? C1_PC_PENDRIVE : tu.kosz ? C1_PC_KOSZ : C1_PC_FOLDER;
+        f = tu.pendrive ? pen_folder() : tu.kosz ? 0 : tu.folder;
+        nazwa = tu.pendrive ? pen_nazwa(tu.pendrive) : tu.kosz ? "" : f <= C1_FOLDERY_MAKS ? c1_t(c1_folder_nazwa(f)) : wpis(f) != NULL ? wpis(f)->nazwa : "";
+    }
+    p.kopia = (apl.mody & C1_MOD_CTRL) != 0;
+    if (cel == p.cel && f == p.cel_folder && mj == p.cel_miejsce && p.kopia == (p.oc.dzialanie == C1_PD_KOPIUJ))
+        return;
+    p.cel = cel;
+    p.cel_folder = f;
+    p.cel_pendrive = nosnik;
+    p.cel_miejsce = mj;
+    p.cel_wiersz = cel != 0 && mj < 0 ? wr : -1;
+    memcpy(p.cel_nazwa, nazwa, strnlen(nazwa, C1_DOK_NAZWA - 1) + 1);
+    p.cel_nazwa[C1_DOK_NAZWA - 1] = '\0';
+    if (cel == 0)
+        memset(&p.oc, 0, sizeof p.oc);
+    else
+        ocen(p.id, p.n, p.zrodlo, cel, f, p.cel_nazwa, &p.oc);
+}
+
+int przec_ruch(int32_t x, int32_t y)
+{
+    if (!p.wcisniety)
+        return 0;
+    if (!p.ciagnie && (x - p.x) * (x - p.x) + (y - p.y) * (y - p.y) <= C1_PRZ_PROG * C1_PRZ_PROG)
+        return 0;
+    if (!p.ciagnie)
+        zacznij();
+    p.px = x;
+    p.py = y;
+    cel_pod(x, y);
+    c1_apl_odswiez(&apl);
+    return 1;
+}
+
+void przec_rysuj(struct c1_obraz *o, const struct c1_motyw *m)
+{
+    const struct c1_dok_wpis *w = p.zrodlo == C1_PZ_STALY ? NULL : p.obcy ? wpis(p.glowny) : wpis_tu(p.glowny);
+    if (!p.ciagnie || p.poza)
+        return;
+    c1_prz_rysuj(o, m, p.px, p.py, w != NULL ? ikona_wpisu(w) : C1_IK_FOLDER,
+                 w != NULL ? w->nazwa : c1_t(c1_folder_nazwa(p.glowny)), p.n, &p.oc);
+}
+
+/* ---- after the drop ---- */
+
+static void nic(int odpowiedz)
+{
+    (void)odpowiedz;
+}
+
+static void do_kosza(int odpowiedz)
+{
+    if (odpowiedz == C1_PO_TAK)
+        zbiorczo(C1_KOM_DOK_KOSZ, czeka.id, czeka.n, 0, 0);
+    else
+        c1_log(TAG, "przeciąganie: anulowane");
+}
+
+/* Entries waiting whose name is taken in the folder (as skarbiec compares names); moved to the front, how many. */
+static int zajete(void)
+{
+    int k = 0;
+    for (int i = 0; i < czeka.n; i++) {
+        const struct c1_dok_wpis *w = wpis(czeka.id[i]);
+        for (int j = 0; w != NULL && j < n_wpisow; j++)
+            if (wpisy[j].rodzic == czeka.folder && !c1_dok_w_koszu(&wpisy[j]) && wpisy[j].id != w->id &&
+                c1_dok_nazwy_rowne(wpisy[j].nazwa, w->nazwa)) {
+                uint32_t t = czeka.id[k];
+                czeka.id[k++] = czeka.id[i];
+                czeka.id[i] = t;
+                break;
+            }
+    }
+    return k;
+}
+
+static int n_zajetych;
+
+static void przenies(int odpowiedz)
+{
+    if (odpowiedz == C1_PO_ZACHOWAJ) {
+        zbiorczo(C1_KOM_DOK_PRZENIES, czeka.id, czeka.n, czeka.folder, 1);
+    } else if (odpowiedz == C1_PO_POMIN && czeka.n > n_zajetych) {
+        zbiorczo(C1_KOM_DOK_PRZENIES, czeka.id + n_zajetych, czeka.n - n_zajetych, czeka.folder, 0);
+    } else {
+        c1_log(TAG, "przeciąganie: anulowane");
+        return;
+    }
+    c1_log(TAG, "przeciąganie: nazwa zajęta — %s", odpowiedz == C1_PO_ZACHOWAJ ? "zachowaj oba" : "pomiń");
+}
+
+static void upusc(int32_t x, int32_t y)
+{
+    struct c1_menu m;
+    c1_log(TAG, "przeciąganie: upuszczono — %d elementów, cel %s, działanie: %s%s", p.n,
+           p.cel == C1_PC_FOLDER ? "folder" : p.cel == C1_PC_KOSZ ? "Kosz" : p.cel == C1_PC_PENDRIVE ? "Pendrive" : "brak",
+           dzialania[p.oc.dzialanie], p.oc.pytaj ? " (pytanie)" : "");
+    czeka.dzialanie = p.oc.dzialanie;
+    czeka.folder = p.cel_folder;
+    czeka.n = p.n;
+    memcpy(czeka.id, p.id, (size_t)p.n * sizeof p.id[0]);
+    switch (p.oc.dzialanie) {
+    case C1_PD_ODMOWA:
+        c1_prz_okienko(&m, &p.oc);
+        okienko_otworz(&m, "odmowa", x, y, nic);
+        break;
+    case C1_PD_KOSZ:
+        if (!p.oc.pytaj) {
+            do_kosza(C1_PO_TAK);
+            break;
+        }
+        c1_prz_okienko(&m, &p.oc);
+        okienko_otworz(&m, "pytanie", x, y, do_kosza);
+        break;
+    case C1_PD_PRZENIES:
+        if ((n_zajetych = zajete()) == 0) {
+            zbiorczo(C1_KOM_DOK_PRZENIES, czeka.id, czeka.n, czeka.folder, 0);
+            break;
+        }
+        c1_prz_okienko_nazwa(&m, p.cel_nazwa, wpis(czeka.id[0])->nazwa, n_zajetych, czeka.n);
+        okienko_otworz(&m, "nazwa zajęta", x, y, przenies);
+        break;
+    case C1_PD_PRZYWROC: zbiorczo(C1_KOM_DOK_PRZYWROC, czeka.id, czeka.n, czeka.folder, 0); break;
+    case C1_PD_KOPIUJ: kopia_start(czeka.id, czeka.n, czeka.folder); break; /* 0.11.0 step 4 (D6: A) */
+    case C1_PD_IMPORT: pendrive_importuj(0, czeka.folder); break;
+    case C1_PD_NA_PENDRIVE: zapis_kopiuj(czeka.id, czeka.n, p.cel_pendrive, czeka.folder); break; /* 0.30.0 */
+    default: break;
+    }
+}
+
+int przec_puszczenie(int32_t x, int32_t y)
+{
+    int bylo = p.ciagnie;
+    p.wcisniety = 0;
+    p.ciagnie = 0;
+    if (!bylo)
+        return 0;
+    if (p.poza) { /* dropped on another window or the desktop: ekran says where (przec_koniec) */
+        p.poza = 0;
+        p.czeka_koniec = c1_teraz();
+        c1_apl_odswiez(&apl);
+        return 1;
+    }
+    blad = NULL;
+    upusc(x, y);
+    p.cel = 0;
+    p.cel_wiersz = p.cel_miejsce = -1;
+    c1_apl_odswiez(&apl);
+    return 1;
+}
+
+/* Delete, "Usuń" and the menu's "Usuń": what is selected into Kosz — the same table, the same question (D8). */
+void usun_zaznaczone(int32_t x, int32_t y)
+{
+    struct c1_menu m;
+    if (tu.kosz || tu.pendrive || zazn.n == 0 || zbiorczo_trwa())
+        return;
+    czeka.n = zazn.n;
+    memcpy(czeka.id, zazn.id, (size_t)zazn.n * sizeof zazn.id[0]);
+    ocen(czeka.id, czeka.n, C1_PZ_FOLDER, C1_PC_KOSZ, 0, NULL, &p.oc);
+    if (!p.oc.pytaj) {
+        do_kosza(C1_PO_TAK);
+        return;
+    }
+    c1_prz_okienko(&m, &p.oc);
+    okienko_otworz(&m, "pytanie", x, y, do_kosza);
+}
+
+/* ---- between windows (0.11.0 step 4, ADR 0052) ---- */
+
+void przec_gdzie(int poza)
+{
+    if (p.ciagnie && !p.obcy && p.poza != poza) {
+        p.poza = poza;
+        c1_apl_odswiez(&apl);
+    }
+}
+
+static void bez_celu(void)
+{
+    p.cel = 0;
+    p.cel_folder = 0;
+    p.cel_wiersz = p.cel_miejsce = -1;
+}
+
+/* Dropped outside this window: ekran says where — the desktop's folder or Kosz (the same table and windows as here),
+ * or a browser session (a copy of each file: DOK_DO_STREFY "upuść"; the table refused folders before), or the window of an
+ * application that opens the file (0.30.0). */
+void przec_koniec(int cel, uint32_t b, unsigned mody)
+{
+    const char *nazwa;
+    if (p.czeka_koniec <= 0 || c1_teraz() - p.czeka_koniec > KONIEC_S)
+        return;
+    p.czeka_koniec = 0;
+    if (cel == C1_PC_STREFA) {
+        int n = 0;
+        for (int i = 0; i < p.n && (p.zrodlo == C1_PZ_FOLDER || (p.zrodlo == C1_PZ_PENDRIVE && tu.pendrive)); i++) {
+            const struct c1_dok_wpis *w = p.zrodlo == C1_PZ_PENDRIVE ? pen_wpis(p.id[i]) : wpis(p.id[i]);
+            if (w == NULL || w->rodzaj != C1_DOK_PLIK || n++ >= C1_PRZ_DO_STREFY_MAKS)
+                continue;
+            if (p.zrodlo == C1_PZ_PENDRIVE)
+                pendrive_otworz_plik(w->id, 0, (int)b, C1_PS_TRYB_UPUSC);
+            else
+                do_skarbca_z_fd(c1_komunikat_nowy(C1_KOM_DOK_DO_STREFY, w->id, (int32_t)b, C1_PS_TRYB_UPUSC, 0, 0, 0), -1);
+        }
+        c1_log(TAG, "przeciąganie: %d plików do sesji %u (upuszczone na okno)", n, b);
+        return;
+    }
+    if (cel == C1_PC_APLIKACJA) {
+        if (p.zrodlo == C1_PZ_PENDRIVE && tu.pendrive)
+            pendrive_otworz_plik(p.id[0], (int)b, 0, 0);
+        else if (p.zrodlo == C1_PZ_FOLDER)
+            otworz_plik_w(p.id[0], (int)b);
+        c1_apl_odswiez(&apl);
+        return;
+    }
+    p.kopia = (mody & C1_MOD_CTRL) != 0;
+    p.cel = cel;
+    p.cel_folder = cel == C1_PC_FOLDER ? b : 0;
+    nazwa = cel != C1_PC_FOLDER ? "" : b <= C1_FOLDERY_MAKS ? c1_t(c1_folder_nazwa(b)) : wpis(b) != NULL ? wpis(b)->nazwa : "";
+    snprintf(p.cel_nazwa, sizeof p.cel_nazwa, "%s", nazwa);
+    ocen(p.id, p.n, p.zrodlo, cel, p.cel_folder, p.cel_nazwa, &p.oc);
+    blad = NULL;
+    c1_log(TAG, "przeciąganie: upuszczone na pulpicie");
+    upusc(apl.szer / 2 - C1_MENU_SZER_PYTANIE / 2, C1_OKNO_TYTUL + 60); /* a question: in this window */
+    bez_celu();
+    c1_apl_odswiez(&apl);
+}
+
+/* A file of the desktop dragged over this window (ekran's UPUSZCZANIE_CO, UPUSZCZANIE): drawn and done as here. */
+void przec_obcy(const struct c1_komunikat *m)
+{
+    if (m->typ == C1_KOM_UPUSZCZANIE_CO) {
+        p.obcy = m->a == C1_PZ_PULPIT && m->d != 0 && wpis((uint32_t)m->d) != NULL && !p.ciagnie && !zbiorczo_trwa() &&
+                 !kopia_trwa() && !importuje && edycja.id == 0;
+        if (p.obcy) {
+            p.zrodlo = C1_PZ_PULPIT, p.n = 1, p.glowny = p.id[0] = (uint32_t)m->d, p.skad = C1_FOLDER_PULPIT;
+            bez_celu();
+            memset(&p.oc, 0, sizeof p.oc);
+        }
+        return;
+    }
+    if (!p.obcy)
+        return;
+    apl.mody = (unsigned)m->d; /* Ctrl: a copy */
+    if (m->c != C1_UP_WYJSCIE) {
+        p.ciagnie = 1, p.px = m->a, p.py = m->b;
+        cel_pod(m->a, m->b);
+    }
+    if (m->c == C1_UP_UPUSC) {
+        blad = NULL;
+        upusc(m->a, m->b);
+    }
+    if (m->c != C1_UP_RUCH) {
+        p.obcy = p.ciagnie = 0;
+        bez_celu();
+    }
+    c1_apl_odswiez(&apl);
+}

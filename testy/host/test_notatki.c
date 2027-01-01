@@ -1,0 +1,397 @@
+/* C1 — host test of Notatki with skarbiec (0.8.1 step 1, plan L10–L12): Notatki's own code (pliki.c, spis.c) talks
+ * over a real socketpair to skarbiec's own code (dok_kanal.c, files in memory), with nothing in between:
+ *   L10  a note whose content cannot be read is never shown empty and never saved over its file; read again later;
+ *   L11  a note whose file went to Kosz while it was typed in keeps the text (a copy, a new file in Notatki);
+ *   L12  more files than the window holds: the newest 256, and a message.
+ *   0.30.0  a text in an old encoding is shown and saved in UTF-8; of a file above 16 KB only the start is here until it is
+ *        opened, and saving it saves all of it;
+ *   0.30.0  a text file of a USB stick (the test plays its czytnik): shown, never saved by itself, a new note once changed.
+ * Only the check of the sender's UID is left out (on the host every packet comes from the test's own user): this file
+ * has its own c1_odbierz_komunikat, otherwise the same as c1_odbior.c. */
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "c1_kanal.h"
+#include "c1_memfd.h"
+#include "c1_odbior.h"
+#include "c1_test_host.h"
+#include "notatki.h"
+#undef TAG
+#include "dokumenty.h"
+#include "skarbiec.h"
+
+#define T0 4000000000LL
+
+/* What main.c of Notatki has (the window is not here). */
+struct c1_apl apl;
+struct notatka nt[MAKS_NOTATEK];
+int n_nt, biez, lista_od, pytanie, zapis_blad, skarb = -1, tryb = -1;
+struct notatka *b;
+uint32_t kursor, pierwsza;
+const char *komunikat;
+double zmiana;
+void popraw_przewiniecie(int do_biezacej) { (void)do_biezacej; }
+void c1_apl_odswiez(struct c1_apl *a) { (void)a; }
+void zaznaczenie_zapomnij(void) {} /* 0.11.0 step 5 (schowek.c) */
+size_t c1_utf8_poczatek(const char *s, size_t p) /* c1_rysuj.c */
+{
+    while (p > 0 && ((unsigned char)s[p] & 0xc0) == 0x80)
+        p--;
+    return p;
+}
+size_t c1_utf8_znaki(const char *s, size_t n)
+{
+    size_t z = 0;
+    for (size_t i = 0; i < n; i++)
+        z += ((unsigned char)s[i] & 0xc0) != 0x80;
+    return z;
+}
+/* skarbiec's main.c */
+void do_nadzorcy(struct c1_komunikat m) { (void)m; }
+void do_nadzorcy_z(struct c1_komunikat m, int fd) { (void)m, (void)fd; } /* 0.11.0 step 3 (dostep.c) */
+void do_klienta(int fd, struct c1_komunikat m, int przekaz) { c1_kanal_wyslij(fd, &m, sizeof m, przekaz); }
+
+enum c1_odbior_wynik c1_odbierz_komunikat(int gniazdo, uid_t uid, enum c1_kanal_kierunek kier, struct c1_komunikat *k, int *fd)
+{
+    struct c1_odebrane o;
+    enum c1_kanal_wynik w = c1_kanal_odbierz(gniazdo, &o);
+    (void)uid;
+    memset(k, 0, sizeof *k);
+    if (fd != NULL)
+        *fd = -1;
+    if (w == C1_KANAL_PUSTO)
+        return C1_ODB_PUSTO;
+    if (w != C1_KANAL_KOMUNIKAT)
+        return C1_ODB_KONIEC;
+    if (o.obciete || c1_komunikat_sprawdz(o.dane, o.dlugosc, kier, k) != 0 ||
+        (o.fd >= 0) != c1_komunikat_ma_deskryptor(k, kier) || (o.fd >= 0 && fd == NULL)) {
+        if (o.fd >= 0)
+            close(o.fd);
+        return C1_ODB_ODRZUCONY;
+    }
+    if (fd != NULL)
+        *fd = o.fd;
+    return C1_ODB_JEST;
+}
+
+static int kan[2]; /* kan[0]: Notatki's fd 4; kan[1]: skarbiec's end */
+
+static void oglos_zmiane(void) /* as skarbiec's main.c: files changed */
+{
+    struct c1_komunikat m = c1_komunikat_nowy(C1_KOM_DOK_ZMIANA, 0, 0, 0, 0, 0, 0);
+    c1_kanal_wyslij(kan[1], &m, sizeof m, -1);
+}
+
+/* skarbiec: every request of Notatki waiting on the channel. */
+static void skarbiec_obsluz(void)
+{
+    for (;;) {
+        struct c1_odebrane o;
+        struct c1_komunikat m;
+        if (c1_kanal_odbierz(kan[1], &o) != C1_KANAL_KOMUNIKAT)
+            return;
+        if (c1_komunikat_sprawdz(o.dane, o.dlugosc, C1_KIER_DO_SKARBCA, &m) == 0 && c1_kom_dok_prosba(m.typ)) {
+            if (dok_obsluz(kan[1], C1_PROFIL_NOTATKI, &m, o.fd))
+                oglos_zmiane();
+        } else if (o.fd >= 0) {
+            close(o.fd); /* SKARB_INFO: no answer needed here */
+        }
+    }
+}
+
+/* Both sides until nothing moves. */
+static void krok(void)
+{
+    for (int i = 0; i < 60; i++) {
+        skarbiec_obsluz();
+        skarb_odbierz();
+    }
+}
+
+static struct notatka *notatka(uint32_t id)
+{
+    for (int i = 0; i < n_nt; i++)
+        if (nt[i].id == id)
+            return &nt[i];
+    return NULL;
+}
+
+static int czytaj_tekst(void *ctx, uint64_t od, void *buf, uint32_t n)
+{
+    memcpy(buf, (const char *)ctx + od, n);
+    return 0;
+}
+
+/* A file of Notatki in Dokumenty › Notatki (as skarbiec makes it for Notatki's DOK_NOWY), changed at `t`. */
+static uint32_t plik_notatek(const char *tekst, int64_t t)
+{
+    struct dok_zrodlo z = { czytaj_tekst, (void *)(uintptr_t)tekst, strlen(tekst) };
+    char nazwa[C1_DOK_NAZWA];
+    uint32_t folder = 0, id = 0;
+    c1_dok_nazwa_z_tekstu(tekst, strlen(tekst), nazwa);
+    if (dok_folder_aplikacji("Notatki", C1_PROFIL_NOTATKI, t, &folder) != 0 ||
+        dok_nowy(folder, C1_DOK_PLIK, nazwa, strlen(nazwa), &z, C1_PROFIL_NOTATKI, C1_POCH_C1, t, &id) != 0)
+        return 0;
+    return id;
+}
+
+struct wyjscie {
+    char t[MAKS_TEKST + 1];
+    size_t n;
+};
+static int pisz_tekst(void *ctx, const void *p, uint32_t n)
+{
+    struct wyjscie *w = ctx;
+    if (w->n + n > MAKS_TEKST)
+        return -1;
+    memcpy(w->t + w->n, p, n);
+    w->n += n;
+    return 0;
+}
+
+/* The content of file `id` as text ("" when it cannot be read). */
+static const char *tresc(uint32_t id)
+{
+    static struct wyjscie w;
+    struct dok_cel c = { pisz_tekst, &w };
+    uint64_t ile = 0;
+    w.n = 0;
+    if (dok_czytaj_tresc(id, 0, MAKS_TEKST, &c, &ile) != 0)
+        return "";
+    w.t[w.n] = '\0';
+    return w.t;
+}
+
+static int wlasny(const struct c1_dok_wpis *x)
+{
+    return x->rodzaj == C1_DOK_PLIK && x->tworca == C1_PROFIL_NOTATKI && dok_widoczny(x->id);
+}
+
+/* The visible file of Notatki whose content is `t` (0: none). */
+static uint32_t plik_z_trescia(const char *t)
+{
+    static struct c1_dok_wpis w[C1_DOK_MAKS];
+    int n = dok_wybierz(wlasny, w);
+    for (int i = 0; i < n; i++)
+        if (strcmp(tresc(w[i].id), t) == 0)
+            return w[i].id;
+    return 0;
+}
+
+static void pisz_w_otwartej(const char *t)
+{
+    EXPECT(tresc_miejsce(b, (uint32_t)strlen(t)) == 0);
+    b->dl = (uint32_t)strlen(t);
+    memcpy(b->tekst, t, b->dl + 1);
+    zmiana = 1; /* typed: not saved yet */
+}
+
+/* L10: the content cannot be read — read only, nothing saved over the file; read again at the next change. */
+static void test_odczyt(uint32_t x)
+{
+    char kawalek[32];
+    struct notatka *n = notatka(x);
+    uint32_t gen = dok_wpis(x)->generacja;
+    EXPECT(n != NULL && !n->wczytana && n->blad_odczytu && komunikat == NULL);
+    pokaz_plik(x);
+    EXPECT(b == n);
+    zmiana = 1;
+    zapisz(); /* what a key and the save timer would do */
+    krok();
+    EXPECT(dok_wpis(x)->generacja == gen && dok_wpis(x)->rozmiar == 12); /* the file untouched */
+    snprintf(kawalek, sizeof kawalek, "t%ug%uk0", x, gen);
+    EXPECT(ob_zapisz(C1_WL_DOKUMENTY, kawalek, "Lista\nmleko\n", 12) == C1_MAG_OK); /* readable again */
+    oglos_zmiane();
+    krok();
+    n = notatka(x);
+    EXPECT(n != NULL && n->wczytana && !n->blad_odczytu && n->dl == 12 && memcmp(n->tekst, "Lista\nmleko\n", 12) == 0);
+}
+
+/* L11: the file went to Kosz (Pliki) while the note had text not saved there — the text becomes a new file. */
+static void test_kosz_w_trakcie(uint32_t x, uint32_t y)
+{
+    uint32_t kopia;
+    /* a) the save was sent first: skarbiec refuses it (not visible to Notatki any more) — a copy */
+    pokaz_plik(x);
+    pisz_w_otwartej("Lista\nmleko\nchleb\n");
+    zapisz();
+    EXPECT(b->zapisywana == 1);
+    EXPECT(dok_do_kosza(x, T0) == 0); /* Pliki: "Usuń", before skarbiec reads the save */
+    oglos_zmiane();
+    krok();
+    kopia = plik_z_trescia("Lista\nmleko\nchleb\n");
+    EXPECT(kopia != 0 && kopia != x && notatka(kopia) != NULL && komunikat != NULL);
+    EXPECT(strcmp(tresc(x), "Lista\nmleko\n") == 0 && dok_wpis(x)->kosz != 0); /* the file in Kosz as it was */
+    /* b) the list without the file comes while the text is not saved yet (no save sent) — a copy, too */
+    komunikat = NULL;
+    pokaz_plik(y);
+    EXPECT(b->id == y && b->wczytana);
+    pisz_w_otwartej("Plan\nnowe zdanie\n");
+    EXPECT(dok_do_kosza(y, T0) == 0);
+    oglos_zmiane();
+    krok();
+    kopia = plik_z_trescia("Plan\nnowe zdanie\n");
+    EXPECT(kopia != 0 && kopia != y && notatka(kopia) != NULL && komunikat != NULL && notatka(y) == NULL);
+    /* a note with nothing new whose file went to Kosz simply goes from the window (no copy) */
+    pokaz_plik(kopia);
+    EXPECT(dok_do_kosza(kopia, T0) == 0);
+    oglos_zmiane();
+    krok();
+    EXPECT(notatka(kopia) == NULL && plik_z_trescia("Plan\nnowe zdanie\n") == 0);
+}
+
+/* L12: more files than the window holds — the newest 256, and the user is told. */
+static void test_duzo(void)
+{
+    uint32_t pierwszy = 0, ostatni = 0;
+    char t[32];
+    for (int i = 0; i < 300; i++) {
+        snprintf(t, sizeof t, "Notatka %d\n", i);
+        ostatni = plik_notatek(t, T0 + 10 + i);
+        if (i == 0)
+            pierwszy = ostatni;
+    }
+    komunikat = NULL;
+    oglos_zmiane();
+    krok();
+    EXPECT(n_nt == MAKS_NOTATEK && notatka(ostatni) != NULL && notatka(pierwszy) == NULL);
+    EXPECT(komunikat != NULL && strstr(komunikat, "256") != NULL);
+}
+
+/* 0.30.0: Windows-1250 — as UTF-8 in the window; the file changes only when the text does, and is UTF-8 then. */
+static void test_kodowanie(void)
+{
+    static const char stary[] = "Lista: \xbf\xf3\xb3ty ser, m\xb9ka\r\n";
+    uint32_t id = plik_notatek(stary, T0 + 500);
+    oglos_zmiane();
+    krok();
+    pokaz_plik(id);
+    EXPECT(b->id == id && b->wczytana && b->kod == C1_KOD_WIN1250 && strcmp(b->tekst, "Lista: żółty ser, mąka\r\n") == 0);
+    EXPECT(strcmp(tresc(id), stary) == 0);
+    pisz_w_otwartej("Lista: żółty ser\r\n");
+    zapisz();
+    krok();
+    EXPECT(b->kod == C1_KOD_UTF8 && strcmp(tresc(id), "Lista: żółty ser\r\n") == 0);
+    EXPECT(dok_do_kosza(id, T0) == 0);
+}
+
+/* 0.30.0: a file longer than POCZATEK. */
+static void test_dlugi(void)
+{
+    static char dlugi[200000];
+    uint32_t id, krotki = plik_notatek("Krótka\n", T0 + 600);
+    struct notatka *n;
+    for (size_t i = 0; i < sizeof dlugi - 1; i++)
+        dlugi[i] = i % 50 == 49 ? '\n' : (char)('a' + i % 26);
+    id = plik_notatek(dlugi, T0 + 601);
+    oglos_zmiane();
+    krok();
+    pokaz_plik(krotki);
+    n = notatka(id);
+    EXPECT(n != NULL && !n->wczytana && n->poczatek && n->dl == POCZATEK && memcmp(n->tekst, dlugi, POCZATEK) == 0);
+    pokaz_plik(id);
+    EXPECT(b->id == id && !b->wczytana);
+    zmiana = 1;
+    zapisz(); /* the save timer before the rest is here: nothing is saved */
+    krok();
+    EXPECT(b->wczytana && strcmp(b->tekst, dlugi) == 0 && kursor == 0 && strcmp(tresc(id), dlugi) == 0);
+    dlugi[0] = 'Z';
+    pisz_w_otwartej(dlugi);
+    pokaz_plik(krotki); /* saved when left, and all of it stays here until that save is done */
+    EXPECT((n = notatka(id)) != NULL && n->wczytana && n->zapisywana == 1);
+    krok();
+    EXPECT(strcmp(tresc(id), dlugi) == 0);
+    nowa();
+    n = notatka(id);
+    EXPECT(n != NULL && !n->wczytana && n->dl == POCZATEK && n->tekst[0] == 'Z');
+    pokaz_plik(krotki);
+    EXPECT(dok_do_kosza(id, T0) == 0 && dok_do_kosza(krotki, T0) == 0);
+    oglos_zmiane();
+    krok();
+    EXPECT(notatka(id) == NULL && notatka(krotki) == NULL);
+}
+
+/* 0.30.0 (ADR 0116): a file of a stick — the test is the stick's czytnik at the other end of the channel. */
+static int czytnik(const char *tekst, size_t dl, int zly)
+{
+    static struct c1_dok_wpis w[2];
+    static uint8_t buf[C1_DOK_LISTA_MAKS];
+    struct c1_odebrane o;
+    int p[2], fd;
+    struct c1_komunikat m;
+    EXPECT(c1_kanal_utworz(p) == 0 && fcntl(p[1], F_SETFL, O_NONBLOCK) == 0);
+    pendrive_plik(100, p[0]);
+    EXPECT(c1_kanal_odbierz(p[1], &o) == C1_KANAL_KOMUNIKAT && c1_komunikat_sprawdz(o.dane, o.dlugosc, C1_KIER_DO_SKARBCA, &m) == 0 &&
+           m.typ == C1_KOM_DOK_SPIS);
+    memset(w, 0, sizeof w);
+    w[0].id = 100, w[0].rodzaj = C1_DOK_PLIK, w[0].typ = zly ? C1_TYP_JPEG : C1_TYP_TEKST, w[0].rozmiar = dl;
+    w[0].zmieniono = T0, w[0].generacja = 1, w[0].pochodzenie = C1_POCH_PENDRIVE, w[0].tworca = C1_PROFIL_PLIKI, w[0].rodzic = C1_FOLDER_DOKUMENTY;
+    memcpy(w[0].nazwa, "lista.txt", 10);
+    size_t n = c1_dok_lista_zapisz(w, 1, 0, buf);
+    m = c1_komunikat_nowy(C1_KOM_DOK_LISTA, 0, (int32_t)n, 1, 0, 0, 0);
+    EXPECT((fd = c1_memfd_z_danymi("c1-test", buf, n)) >= 0 && c1_kanal_wyslij(p[1], &m, sizeof m, fd) == 0);
+    close(fd);
+    pendrive_odbierz();
+    if (c1_kanal_odbierz(p[1], &o) == C1_KANAL_KOMUNIKAT) {
+        EXPECT(c1_komunikat_sprawdz(o.dane, o.dlugosc, C1_KIER_DO_SKARBCA, &m) == 0 && m.typ == C1_KOM_DOK_CZYTAJ && m.obiekt == 100);
+        m = c1_komunikat_nowy(C1_KOM_DOK_TRESC, 100, (int32_t)dl, 0, (int32_t)dl, 0, 0);
+        EXPECT((fd = c1_memfd_z_danymi("c1-test", tekst, dl)) >= 0 && c1_kanal_wyslij(p[1], &m, sizeof m, fd) == 0);
+        close(fd);
+        pendrive_odbierz();
+    }
+    EXPECT(apl.kanaly[KANAL_PENDRIVE].fd < 0); /* the stick is let go, whatever came */
+    close(p[1]);
+    return b->z_pendrive && b->id == 0;
+}
+
+static void test_pendrive(void)
+{
+    static char duzy[MAKS_TEKST + 1];
+    int bylo = n_nt;
+    uint32_t id;
+    EXPECT(czytnik("mleko\nchleb\n", 12, 1) == 0 && n_nt == bylo && komunikat != NULL); /* not a text */
+    memset(duzy, 'a', sizeof duzy);
+    EXPECT(czytnik(duzy, sizeof duzy, 0) == 0 && n_nt == bylo && komunikat != NULL); /* too long for Notatki */
+    EXPECT(czytnik("mleko\nchleb\n", 12, 0) == 1 && n_nt == bylo + 1 && strcmp(b->tekst, "mleko\nchleb\n") == 0);
+    EXPECT(strcmp(b->nazwa, "lista.txt") == 0 && komunikat != NULL);
+    krok();
+    EXPECT(plik_z_trescia("mleko\nchleb\n") == 0 && b->id == 0); /* only looked at: nothing is saved */
+    pisz_w_otwartej("mleko\nchleb\nmasło\n");
+    zapisz();
+    krok();
+    EXPECT((id = plik_z_trescia("mleko\nchleb\nmasło\n")) != 0 && b->id == id && strcmp(dok_wpis(id)->nazwa, "lista.txt") == 0);
+    EXPECT(b->z_pendrive && dok_wpis(id)->pochodzenie == C1_POCH_C1); /* a note of C1 from now on */
+}
+
+int main(void)
+{
+    uint32_t x, y;
+    char kawalek[32];
+    EXPECT(c1_kanal_utworz(kan) == 0);
+    for (int i = 0; i < 2; i++) { /* above fd 4, which becomes Notatki's channel */
+        int fd = fcntl(kan[i], F_DUPFD_CLOEXEC, 10);
+        close(kan[i]);
+        kan[i] = fd;
+    }
+    EXPECT(dup2(kan[0], FD_SKARBIEC) == FD_SKARBIEC && fcntl(kan[1], F_SETFL, O_NONBLOCK) == 0);
+    apl.kanaly[KANAL_PENDRIVE].fd = -1;
+    dok_wczytaj(T0);
+    x = plik_notatek("Lista\nmleko\n", T0);
+    y = plik_notatek("Plan\n", T0 + 1);
+    snprintf(kawalek, sizeof kawalek, "t%ug%uk0", x, dok_wpis(x)->generacja);
+    EXPECT(x != 0 && y != 0 && ob_usun(C1_WL_DOKUMENTY, kawalek) == C1_MAG_OK); /* x cannot be read for now */
+    wczytaj();
+    krok();
+    EXPECT(n_nt == 2 && notatka(y) != NULL && notatka(y)->wczytana);
+    test_odczyt(x);
+    test_kosz_w_trakcie(x, y);
+    test_pendrive();
+    test_kodowanie();
+    test_dlugi();
+    test_duzo();
+    return C1_TEST_KONIEC("test_notatki");
+}

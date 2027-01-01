@@ -1,0 +1,302 @@
+/* C1 logowanie — the boot password screen (ADR 0017), the owner's sketch B „Zegar”.
+ *
+ * Started by nadzorca instead of the desktop while the data vault waits for its password: one
+ * full-screen panel (role LOGOWANIE: ekran gives it every key), a big clock and the date, a translucent
+ * password field at the bottom, battery, "Uśpij" and power off in the corner — on nothing: the wallpaper
+ * under it is ekran's curtain, which also brings the panel in and takes it away (0.29.0, ADR 0110).
+ * The password goes to skarbiec only (fd 6, sealed memfd); skarbiec checks it and limits the
+ * attempts, then tells nadzorca, which starts the desktop. The password never reaches the log and is
+ * wiped from memory after sending. Since 0.29.0 (ADR 0109) it also stands over the running desktop, when the
+ * computer slept: the right password opens the session as it was.
+ *
+ * fd 3: ekran, fd 4: requests to nadzorca (WYLACZ only), fd 5: battery, sleep (one way, from nadzorca),
+ * fd 6: skarbiec. Sandbox: UID 104, seccomp (base + memfd_create, ftruncate), Landlock without paths.
+ * With "--ratunek" (0.13.0 step 3, ADR 0058): the rescue screen instead (ratunek.c) — no skarbiec in that mode.
+ * Documentation: docs/komponenty/logowanie.md. */
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <linux/input-event-codes.h>
+
+#include "c1_czas.h"
+#include "c1_jezyk.h"
+#include "c1_kanal.h"
+#include "c1_klatka.h"
+#include "c1_klawiatura.h"
+#include "c1_klient.h"
+#include "c1_log.h"
+#include "c1_odbior.h"
+#include "c1_memfd.h"
+#include "c1_okno.h"
+#include "c1_skala.h"
+#include "c1_skarb_klient.h"
+#include "c1_uslugi.h"
+#include "c1_wymaz.h"
+#include "logowanie.h"
+
+#define POLE_W 340
+#define POLE_H 48
+#define P_EKRAN 1
+#define ROG 40 /* from one button of the corner to the next */
+
+static struct c1_klient k;
+static struct c1_powierzchnia ekran_pow;
+static char haslo[C1_HASLO_MAKS + 1];
+static size_t dl; /* bytes in haslo */
+static int czeka, odblokowano, pokaz_blad, przerwa, bat_kanal = 1, skarb = -1;
+static struct {
+    int obecna, procent, stan;
+} bat = { 0, -1, 0 };
+static int uspij_mozna; /* SEN_STAN: this computer can sleep */
+static char komunikat[96];
+
+static void wyczysc_haslo(void)
+{
+    c1_wymaz(haslo, sizeof haslo);
+    dl = 0;
+}
+
+static int32_t pole_x(void)
+{
+    return k.szer_ekranu / 2 - POLE_W / 2;
+}
+
+static int32_t pole_y(void)
+{
+    return k.wys_ekranu - 190;
+}
+
+static void srodek(struct c1_obraz *o, enum c1_cz cz, int32_t cx, int32_t y, const char *t, uint32_t kolor)
+{
+    c1_tekst(o, cz, cx - c1_tekst_szer(cz, t) / 2, y, t, kolor, 0);
+}
+
+static void rysuj(void)
+{
+    struct c1_obraz *o = c1_pow_rysuj(&ekran_pow);
+    int32_t W = k.szer_ekranu, H = k.wys_ekranu, cx = W / 2, px = pole_x(), py = pole_y(), i, sen = uspij_mozna ? ROG : 0;
+    struct timespec t;
+    struct c1_data d;
+    char buf[96];
+    size_t znaki = 0;
+    if (o == NULL)
+        return;
+    c1_wyczysc(o, 0);
+    c1_rysuj_znak(o, 40, 38, 22);
+    c1_tekst(o, C1_CZ_MALA_MOCNA, 60, 43, "Clan C1", c1_kolor(C1_KREM, 230), 0);
+    clock_gettime(CLOCK_REALTIME, &t);
+    c1_czas_lokalny((int64_t)t.tv_sec, &d);
+    snprintf(buf, sizeof buf, "%d:%02d", d.godzina, d.minuta);
+    c1_tekst(o, C1_CZ_ZEGAR, 64, H / 2 - 20, buf, c1_kolor(C1_KREM, 255), 0);
+    snprintf(buf, sizeof buf, "%s, %d %s", c1_t(c1_dzien_tygodnia(d.dzien_tygodnia)), d.dzien,
+             c1_t(c1_miesiac_dopelniacz(d.miesiac)));
+    c1_tekst(o, C1_CZ_TYTUL, 68, H / 2 + 22, buf, c1_kolor(C1_KREM, 230), 0);
+
+    /* the password field: a translucent pill, one dot per character */
+    srodek(o, C1_CZ_MALA_MOCNA, cx, py - 14, T("Hasło"), c1_kolor(C1_KREM, 210));
+    c1_zaokraglony(o, (float)px, (float)py, POLE_W, POLE_H, 24, c1_kolor(C1_KREM, 46));
+    c1_obrys(o, (float)px, (float)py, POLE_W, POLE_H, 24, 1.25f, c1_kolor(pokaz_blad ? C1_TERAKOTA : C1_KREM, pokaz_blad ? 255 : 120));
+    znaki = c1_utf8_znaki(haslo, dl);
+    for (i = 0; i < (int32_t)znaki && i < 16; i++)
+        c1_kolo(o, (float)(px + 26 + i * 16), (float)py + 24, 4.2f, c1_kolor(C1_KREM, 255));
+    if (!czeka)
+        c1_prostokat(o, px + 20 + (int32_t)(znaki < 16 ? znaki : 16) * 16, py + 14, 2, 20, c1_kolor(C1_KREM, 200));
+    c1_kolo(o, (float)(px + POLE_W - 26), (float)py + 24, 16, c1_kolor(C1_TERAKOTA, czeka ? 140 : 255));
+    c1_kreska(o, (float)(px + POLE_W - 33), (float)py + 24, (float)(px + POLE_W - 20), (float)py + 24, 2.0f, c1_kolor(C1_NOC, 255));
+    c1_kreska(o, (float)(px + POLE_W - 25), (float)py + 19, (float)(px + POLE_W) - 19.5f, (float)py + 24, 2.0f, c1_kolor(C1_NOC, 255));
+    c1_kreska(o, (float)(px + POLE_W - 25), (float)py + 29, (float)(px + POLE_W) - 19.5f, (float)py + 24, 2.0f, c1_kolor(C1_NOC, 255));
+    if (komunikat[0])
+        srodek(o, C1_CZ_MALA_MOCNA, cx, py + 78, komunikat, c1_kolor(pokaz_blad ? C1_TERAKOTA : C1_KREM, 230));
+    else
+        srodek(o, C1_CZ_MALA, cx, py + 78, T("Enter: odblokuj   ·   zapomniane hasło = nowe konto"), c1_kolor(C1_KREM, 160));
+
+    /* battery, sleep and power off */
+    if (bat.obecna && bat.procent >= 0) {
+        snprintf(buf, sizeof buf, "%d%%", bat.procent);
+        c1_tekst(o, C1_CZ_MALA_MOCNA, W - 120 - sen, H - 26, buf, c1_kolor(C1_KREM, 230), 0);
+        c1_bateria(o, (float)(W - 86 - sen), (float)H - 37, bat.procent, c1_bateria_niska(bat.procent, bat.stan), 230);
+    }
+    if (uspij_mozna)
+        c1_ikona(o, C1_IK_SEN, (float)(W - 44 - ROG), (float)H - 43, 20, c1_kolor(C1_KREM, 230));
+    c1_ikona(o, C1_IK_ZASILANIE, (float)W - 44, (float)H - 43, 20, c1_kolor(C1_KREM, 230));
+    c1_pow_zatwierdz(&k, &ekran_pow);
+}
+
+static void wyslij_haslo(void)
+{
+    struct c1_komunikat m = c1_komunikat_nowy(C1_KOM_SKARB_ODBLOKUJ, 1, (int32_t)dl, 0, 0, 0, 0);
+    int fd;
+    if (dl == 0 || czeka || skarb < 0)
+        return;
+    fd = c1_memfd_z_danymi("c1-haslo", haslo, dl);
+    wyczysc_haslo();
+    if (fd < 0 || c1_kanal_wyslij(skarb, &m, sizeof m, fd) != 0) {
+        snprintf(komunikat, sizeof komunikat, T("Nie udało się wysłać hasła"));
+        pokaz_blad = 1;
+    } else {
+        czeka = 1;
+        pokaz_blad = 0;
+        snprintf(komunikat, sizeof komunikat, T("Sprawdzam…"));
+        c1_log(TAG, "próba odblokowania");
+    }
+    if (fd >= 0)
+        close(fd);
+    ekran_pow.brudna = 1;
+}
+
+static void klawisz(unsigned kod, int wartosc, unsigned mody)
+{
+    if (wartosc == 0 || czeka || odblokowano)
+        return;
+    if (kod == KEY_ENTER || kod == KEY_KPENTER) {
+        wyslij_haslo();
+        return;
+    }
+    if (kod == KEY_ESC)
+        wyczysc_haslo();
+    else if (!c1_pole_klawisz(haslo, &dl, C1_HASLO_MAKS, kod, mody))
+        return;
+    if (pokaz_blad && przerwa == 0) {
+        pokaz_blad = 0;
+        komunikat[0] = '\0';
+    }
+    ekran_pow.brudna = 1;
+}
+
+static void wskaznik(const struct c1_komunikat *m)
+{
+    int32_t x = m->a, y = m->b, W = k.szer_ekranu, H = k.wys_ekranu;
+    if (m->c != C1_WSK_PUSZCZENIE || m->d != C1_PRZYCISK_LEWY)
+        return;
+    if (x >= W - 52 && x < W - 16 && y >= H - 50 && y < H - 14) {
+        struct c1_komunikat w = c1_komunikat_nowy(C1_KOM_WYLACZ, 0, 0, 0, 0, 0, 0);
+        c1_log(TAG, "wyłączanie komputera z ekranu logowania");
+        c1_kanal_wyslij(FD_NADZORCA, &w, sizeof w, -1);
+    } else if (uspij_mozna && x >= W - 52 - ROG && x < W - 16 - ROG && y >= H - 50 && y < H - 14) {
+        struct c1_komunikat w = c1_komunikat_nowy(C1_KOM_WYLACZ, 0, 3, 0, 0, 0, 0);
+        c1_log(TAG, "usypianie komputera z ekranu logowania");
+        wyczysc_haslo();
+        ekran_pow.brudna = 1;
+        c1_kanal_wyslij(FD_NADZORCA, &w, sizeof w, -1);
+    } else if (x >= pole_x() + POLE_W - 48 && x < pole_x() + POLE_W && y >= pole_y() && y < pole_y() + POLE_H) {
+        wyslij_haslo();
+    }
+}
+
+static void odbierz_baterie(void)
+{
+    for (int i = 0; i < 16 && bat_kanal; i++) {
+        struct c1_komunikat m;
+        enum c1_odbior_wynik w = c1_odbierz_komunikat(FD_BATERIA, 0, C1_KIER_OD_NADZORCY, &m, NULL);
+        if (w == C1_ODB_PUSTO)
+            return;
+        if (w == C1_ODB_KONIEC) {
+            bat_kanal = 0;
+            return;
+        }
+        if (w == C1_ODB_JEST && m.typ == C1_KOM_SEN_STAN && m.a != uspij_mozna)
+            uspij_mozna = m.a, ekran_pow.brudna = 1;
+        if (w != C1_ODB_JEST || m.typ != C1_KOM_BATERIA)
+            continue;
+        bat.obecna = m.a;
+        bat.procent = m.b;
+        bat.stan = m.c;
+        ekran_pow.brudna = 1;
+    }
+}
+
+static void odbierz_wynik(void)
+{
+    struct c1_komunikat w;
+    int r;
+    while (skarb >= 0 && (r = c1_skarb_wynik(skarb, &w)) != 0) {
+        if (r < 0) {
+            close(skarb);
+            skarb = -1;
+            snprintf(komunikat, sizeof komunikat, T("Usługa danych niedostępna"));
+            pokaz_blad = 1;
+            break;
+        }
+        czeka = 0;
+        if (w.b == 0) {
+            odblokowano = 1;
+            pokaz_blad = 0;
+            snprintf(komunikat, sizeof komunikat, T("Odblokowano"));
+            c1_log(TAG, "odblokowano");
+        } else if (w.b == C1_SKARB_USZKODZONY) {
+            /* the vault goes on in memory: nadzorca starts the desktop and closes this screen */
+            odblokowano = 1;
+            pokaz_blad = 1;
+            snprintf(komunikat, sizeof komunikat, T("Dane na dysku są uszkodzone. Uruchamiam bez nich…"));
+            c1_log(TAG, "dane uszkodzone — start bez nich");
+        } else if (w.b == C1_SKARB_ZLE_HASLO) {
+            pokaz_blad = 1;
+            snprintf(komunikat, sizeof komunikat, T("Złe hasło"));
+            c1_log(TAG, "złe hasło");
+        } else {
+            pokaz_blad = 1;
+            snprintf(komunikat, sizeof komunikat, T("Nie udało się odblokować. Spróbuj jeszcze raz"));
+            c1_log(TAG, "odblokowanie nieudane: %d", (int)w.b);
+        }
+    }
+    ekran_pow.brudna = 1;
+}
+
+int main(int argc, char **argv)
+{
+    struct c1_komunikat m;
+    struct c1_powierzchnia *pow[] = { &ekran_pow };
+    int minuta = -1;
+
+    c1_klatka_w_usludze(TAG);
+    if (argc > 1 && strcmp(argv[1], "--ratunek") == 0)
+        return ratunek_main();
+    if (fcntl(FD_SKARBIEC, F_GETFD) == 0 && fcntl(FD_SKARBIEC, F_SETFL, O_NONBLOCK) == 0)
+        skarb = FD_SKARBIEC;
+    else
+        c1_log(TAG, "brak kanału do skarbca");
+    c1_klient_start(&k, TAG);
+    c1_pow_utworz(&k, &ekran_pow, P_EKRAN, k.szer_ekranu, k.wys_ekranu, C1_POW_PANEL, 0, 0);
+    rysuj();
+    c1_log(TAG, "ekran hasła gotowy (skala %d %%, pole hasła %d,%d, przycisk %d,%d, wyłączanie %d,%d)", c1_skala(),
+           pole_x() + 26, pole_y() + 24, pole_x() + POLE_W - 26, pole_y() + 24, k.szer_ekranu - 34, k.wys_ekranu - 33);
+    for (;;) {
+        struct pollfd p[3] = { { k.fd, POLLIN, 0 }, { bat_kanal ? FD_BATERIA : -1, POLLIN, 0 }, { skarb, POLLIN, 0 } };
+        struct timespec t;
+        struct c1_data d;
+        if (poll(p, 3, 500) < 0 && errno != EINTR)
+            c1_koniec(TAG, "poll: %s", strerror(errno));
+        if (p[1].revents)
+            odbierz_baterie();
+        if (p[2].revents)
+            odbierz_wynik();
+        while (c1_odbierz(&k, pow, 1, &m)) {
+            if (m.typ == C1_KOM_KLAWISZ)
+                klawisz((unsigned)m.a, m.b, (unsigned)m.c);
+            else if (m.typ == C1_KOM_WSKAZNIK)
+                wskaznik(&m);
+            else if (m.typ == C1_KOM_WITAJ && k.nowy_rozmiar) {
+                k.nowy_rozmiar = k.nowa_skala = 0; /* a new mode or scale (0.21.0): the panel again */
+                c1_pow_usun(&k, &ekran_pow);
+                c1_pow_utworz(&k, &ekran_pow, P_EKRAN, k.szer_ekranu, k.wys_ekranu, C1_POW_PANEL, 0, 0);
+                ekran_pow.brudna = 1;
+                c1_log(TAG, "ekran hasła w nowym rozmiarze (skala %d %%, %dx%d)", c1_skala(), k.szer_ekranu,
+                       k.wys_ekranu);
+            }
+        }
+        clock_gettime(CLOCK_REALTIME, &t);
+        c1_czas_lokalny((int64_t)t.tv_sec, &d);
+        if (d.minuta != minuta) {
+            minuta = d.minuta;
+            ekran_pow.brudna = 1;
+        }
+        if (ekran_pow.brudna)
+            rysuj();
+    }
+}

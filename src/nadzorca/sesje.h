@@ -1,0 +1,64 @@
+/* C1 nadzorca — the sessions of the zones as the user set them (0.10.0 step 5): for each zone with a session (a row of
+ * C1_STREFY with a session's name) whether it remembers (STALA), its switches (0.10.9 step 6: fast graphics and films
+ * with the card) and its name. nadzorca keeps them in skarbiec (owner C1_WL_SYSTEM, object C1_OB_STREFY) in the format
+ * below; every field read back is checked (a bad one keeps the default of its row). Pure, tested on the host
+ * (testy/host/test_sesje.c).
+ * The saved object (0.10.9 step 6): "K1Z2", the number of entries u32, then per entry: zone u32, C1_STALA/C1_JEDNORAZOWA
+ * u32, the switches u32 (SESJA_* bits; bits C1 does not know: the switches keep their defaults), the name
+ * C1_STREFA_NAZWA_MAKS bytes (c1_strefa_nazwa_dobra); little endian. 0.13.5 step 2: the switch "Mikrofon" is the bit
+ * SESJA_MIKROFON of the same field (a C1 before it sees an unknown bit and keeps its defaults). "K1Z1" (until 0.10.7: no switches) is still read
+ * — the switches keep the row's defaults. A zone of a later version (an unknown number) is skipped; a zone missing from
+ * it keeps its row's defaults. */
+#ifndef C1_NADZORCA_SESJE_H
+#define C1_NADZORCA_SESJE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "c1_komunikat.h"
+#include "c1_uslugi.h"
+
+#define C1_OB_STREFY 4 /* nadzorca (C1_WL_SYSTEM): the sessions */
+#define SESJE_WPIS_Z1 (8 + C1_STREFA_NAZWA_MAKS)
+#define SESJE_WPIS (12 + C1_STREFA_NAZWA_MAKS)
+#define SESJE_MAKS_BAJTOW (8 + 64 * SESJE_WPIS)
+#define SESJA_GRAFIKA 1u /* fast graphics and films with the card (D9 „A”: one switch) */
+#define SESJA_MIKROFON 2u /* 0.13.5 step 2 (ADR 0065, D1: A): the session may hear the microphone — off by default */
+#define SESJA_POBRANE_PYTAJ 4u /* 0.28.5 (ADR 0104): "Pobrane od razu w Plikach" is off (on is the default: no bit, so
+                                * that an older C1 still knows the field) */
+#define SESJA_ZNANE (SESJA_GRAFIKA | SESJA_MIKROFON | SESJA_POBRANE_PYTAJ)
+
+struct sesja {
+    int trwalosc;                     /* C1_STALA / C1_JEDNORAZOWA */
+    int grafika;                      /* 1: fast graphics and films with the card (where the card can) */
+    int mikrofon;                     /* 0.13.5 step 2: 1 its pages may hear the microphone (the browser asks too) */
+    int pytaj;                        /* 0.28.5: 1 C1 asks about every downloaded file */
+    char nazwa[C1_STREFA_NAZWA_MAKS]; /* zero padded; "" for a zone without a session (the test zone, the Sklep's) */
+};
+
+/* 0.14.0 step 2b (ADR 0066 pkt 6): a zone has settings — a browser's session (a name) or an application from the Sklep
+ * (no name: Ustawienia → Aplikacje sets whether it remembers and its fast graphics). */
+static inline int sesja_jest(int nr)
+{
+    const struct c1_strefa_opis *z = nr >= 1 && nr <= C1_STREFY_MAKS ? c1_strefa(nr) : NULL;
+    return z != NULL && (z->sesja[0] != '\0' || z->zrodlo == C1_OBRAZ_SKLEP);
+}
+
+/* 0.14.0 step 4 (ADR 0071, the owner's D5): the switch "Mikrofon" at first — on for an application from the Sklep whose
+ * row lets it hear the microphone (Discord: calls work after the installation; C1's sign shows when it listens), off
+ * for the browser's sessions (0.13.5, D1: A — a page asks anyway). */
+static inline int sesje_mikrofon_domyslnie(int nr)
+{
+    const struct c1_strefa_opis *z = c1_strefa(nr);
+    return z->zrodlo == C1_OBRAZ_SKLEP && c1_strefa_moze(z, C1_ZGODA_MIKROFON);
+}
+
+/* The defaults of every zone (index = its number; 0 unused): from its row of C1_STREFY. */
+void sesje_domyslne(struct sesja s[C1_STREFY_MAKS + 1]);
+/* The saved bytes over `s` (the defaults already there): how many entries were taken, or -1 (an unknown format —
+ * nothing changes). */
+int sesje_czytaj(const uint8_t *buf, size_t n, struct sesja s[C1_STREFY_MAKS + 1]);
+/* The bytes to save (the zones with settings: sesja_jest); their length. */
+size_t sesje_zapisz(const struct sesja s[C1_STREFY_MAKS + 1], uint8_t *buf, size_t maks);
+
+#endif

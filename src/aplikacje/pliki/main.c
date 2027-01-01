@@ -1,0 +1,374 @@
+/* C1 Pliki — native application (0.8.0, ADR 0029): the user's folders and files, as in Windows — the standard
+ * folders on the left (Pulpit, Dokumenty, Obrazy, Muzyka, Wideo, Pobrane) and Kosz; the path with "up", the
+ * buttons of the place (Nowy folder; with a selection also Otwórz, Zmień nazwę, Usuń; in Kosz: Opróżnij Kosz, Przywróć,
+ * Usuń na zawsze), the list (folders first, then by name) and the details on the right, only with a selection (0.10.7
+ * step 3); the right button opens the menu of an entry
+ * (menu.c: "Otwórz za pomocą", 0.8.2 step 5). A double click (or Enter) opens a folder, or a file in its default
+ * application (Ustawienia → Aplikacje; ADR 0030) — or the footer says C1 has none for its type yet.
+ * Keys: Backspace goes up, F2 renames, Delete moves to Kosz, arrows move the selection.
+ *
+ * The program has no files at all: everything comes from skarbiec on fd 4 (the table of rights there lets
+ * Pliki do everything with the user's files and nothing else); fd 5 brings a place to show from nadzorca.
+ * Sandbox: UID 206, seccomp (base + memfd_create, ftruncate), Landlock without any path. Names and content
+ * never reach the log. Modules: pliki.h. Documentation: docs/komponenty/aplikacje.md. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "c1_jezyk.h"
+#include "c1_log.h"
+#include "c1_menu.h"
+#include "c1_opis_klient.h"
+#include "c1_sciezka.h"
+#include "c1_uslugi.h"
+#include "pliki.h"
+
+struct c1_apl apl;
+struct miejsce tu = { C1_FOLDER_DOKUMENTY, 0, 0 };
+int widok[C1_DOK_MAKS];
+int n_widok, od_wiersza, najechany = -1, gotowe;
+uint32_t zaznaczony;
+struct c1_zaznaczenie zazn;
+static uint32_t kolejnosc[C1_DOK_MAKS], posortowane[C1_DOK_MAKS]; /* the ids shown: in their order, and sorted */
+struct edycja edycja;
+enum pytanie pytanie;
+const char *blad;
+int nad_miejscem = -1, nad_przyciskiem = -1, nad_w_gore, nad_tapeta, nad_pustym, nad_wysun, nad_przerwij;
+
+/* ---- what this place shows ---- */
+
+static int w_tym_miejscu(const struct c1_dok_wpis *w)
+{
+    if (tu.pendrive) /* czytnik sends one folder at a time */
+        return 1;
+    return tu.kosz ? c1_dok_w_koszu(w) : !c1_dok_w_koszu(w) && w->rodzic == tu.folder;
+}
+
+/* The entries of the place shown: the user's files, or the folder on the stick. */
+static const struct c1_dok_wpis *zrodlo(int *n)
+{
+    *n = tu.pendrive ? n_pen : n_wpisow;
+    return tu.pendrive ? pen : wpisy;
+}
+
+const struct c1_dok_wpis *wiersz_wpisu(int i)
+{
+    int n;
+    return &zrodlo(&n)[widok[i]];
+}
+
+const struct c1_dok_wpis *wpis_tu(uint32_t id)
+{
+    return tu.pendrive ? pen_wpis(id) : wpis(id);
+}
+
+static const struct c1_dok_wpis *sortowane; /* the entries porownaj compares (qsort takes no context) */
+
+/* Folders first, then by name; the same names in the order of the list (insertion sort: stable). */
+static int porownaj(const void *a, const void *b)
+{
+    int x = *(const int *)a, y = *(const int *)b;
+    if (c1_dok_przed(&sortowane[x], &sortowane[y]))
+        return -1;
+    if (c1_dok_przed(&sortowane[y], &sortowane[x]))
+        return 1;
+    return (x > y) - (x < y);
+}
+
+static int porownaj_id(const void *a, const void *b)
+{
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+static int pokazany(uint32_t id)
+{
+    return bsearch(&id, posortowane, (size_t)n_widok, sizeof id, porownaj_id) != NULL;
+}
+
+/* The selection keeps only what this place shows; the entry with the details is one of them. */
+static void przytnij_zaznaczenie(void)
+{
+    for (int i = 0; i < n_widok; i++)
+        posortowane[i] = wiersz_wpisu(i)->id;
+    qsort(posortowane, (size_t)n_widok, sizeof posortowane[0], porownaj_id);
+    if (c1_zazn_przytnij(&zazn, pokazany) == 0)
+        zaznaczony = 0;
+    else if (!c1_zazn_jest(&zazn, zaznaczony))
+        zaznaczony = zazn.id[zazn.n - 1];
+}
+
+const uint32_t *kolejnosc_widoku(void)
+{
+    for (int i = 0; i < n_widok; i++)
+        kolejnosc[i] = wiersz_wpisu(i)->id;
+    return kolejnosc;
+}
+
+void zaznacz_jeden(uint32_t id)
+{
+    c1_zazn_jeden(&zazn, id);
+    zaznaczony = id;
+}
+
+void ulozy_widok(void)
+{
+    int i, n;
+    const struct c1_dok_wpis *z = zrodlo(&n);
+    n_widok = 0;
+    for (i = 0; i < n; i++)
+        if (w_tym_miejscu(&z[i]))
+            widok[n_widok++] = i;
+    sortowane = z; /* 16 384 entries of a folder on a stick (0.8.2): n log n, not n² */
+    qsort(widok, (size_t)n_widok, sizeof widok[0], porownaj);
+    if (od_wiersza > n_widok - wierszy_widac())
+        od_wiersza = n_widok - wierszy_widac();
+    if (od_wiersza < 0)
+        od_wiersza = 0;
+    przytnij_zaznaczenie();
+}
+
+/* The tests follow Pliki by this line: the place shown and how many entries it has (never their names). */
+void loguj_widok(void)
+{
+    c1_log(TAG, "widok: %s, %d elementów",
+           tu.pendrive ? "Pendrive" : tu.kosz ? "Kosz" : tu.folder <= C1_FOLDERY_MAKS ? c1_folder_nazwa(tu.folder) : "folder",
+           n_widok);
+}
+
+void przejdz(struct miejsce m)
+{
+    tu = m;
+    zaznacz_jeden(0);
+    edycja.id = 0;
+    pytanie = PYT_BRAK;
+    menu_zamknij();
+    blad = NULL;
+    tapeta_stan = NULL;
+    od_wiersza = 0;
+    klik_zapomnij();
+    ulozy_widok();
+    loguj_widok();
+    c1_apl_odswiez(&apl);
+}
+
+int wiersz_zaznaczonego(void)
+{
+    for (int i = 0; i < n_widok; i++)
+        if (wiersz_wpisu(i)->id == zaznaczony)
+            return i;
+    return -1;
+}
+
+int szczegoly_widac(void)
+{
+    return zazn.n > 0;
+}
+
+int32_t lista_w(void)
+{
+    return szczegoly_widac() ? SZCZEGOLY_X - 12 - LISTA_X : SZER - 12 - LISTA_X;
+}
+
+int przewijanie_potrzebne(void)
+{
+    return WIERSZE_Y + n_widok * WIERSZ > apl.wys - STOPKA;
+}
+
+int wierszy_widac(void)
+{
+    int w = (apl.wys - STOPKA - (przewijanie_potrzebne() ? PRZEWIJANIE : 0) - WIERSZE_Y) / WIERSZ;
+    return w < 1 ? 1 : w;
+}
+
+void zaznacz_wiersz(int i)
+{
+    int w = wierszy_widac();
+    if (i < 0 || i >= n_widok)
+        return;
+    zaznacz_jeden(wiersz_wpisu(i)->id);
+    if (i < od_wiersza)
+        od_wiersza = i;
+    if (i >= od_wiersza + w)
+        od_wiersza = i - w + 1;
+    szczegoly_zadaj(zaznaczony);
+}
+
+/* ---- drawing ---- */
+
+static uint32_t rodzic_tu(void)
+{
+    const struct c1_dok_wpis *w = tu.kosz || tu.pendrive || tu.folder <= C1_FOLDERY_MAKS ? NULL : wpis(tu.folder);
+    return w != NULL ? w->rodzic : 0;
+}
+
+int w_gore_mozna(void)
+{
+    return tu.pendrive ? pendrive_w_gore_mozna() : rodzic_tu() != 0;
+}
+
+void w_gore(void)
+{
+    if (tu.pendrive)
+        pendrive_w_gore();
+    else if (rodzic_tu())
+        przejdz((struct miejsce){ rodzic_tu(), 0, 0 });
+}
+
+/* "Dokumenty  ›  Projekt  ›  Zdjęcia": the names from the standard folder down. */
+static void sciezka(struct c1_obraz *o, const struct c1_motyw *m)
+{
+    const char *nazwy[C1_PEN_GLEBOKOSC + 1];
+    char buf[C1_SCIEZKA_BAJTY];
+    int n = 0;
+    uint32_t f = tu.folder;
+    int32_t x = LISTA_X + 44;
+    if (tu.kosz)
+        nazwy[n++] = T("Kosz");
+    if (tu.pendrive) { /* "KINGSTON  ›  DCIM  ›  100K1" (pen_sciezka gives them from the top) */
+        const char *z[C1_PEN_GLEBOKOSC + 1];
+        int k = pen_sciezka(z);
+        while (k > 0)
+            nazwy[n++] = z[--k];
+    }
+    while (!tu.kosz && !tu.pendrive && f != 0 && n < C1_DOK_GLEBOKOSC + 2) {
+        const struct c1_dok_wpis *w = f <= C1_FOLDERY_MAKS ? NULL : wpis(f);
+        nazwy[n++] = f <= C1_FOLDERY_MAKS ? c1_t(c1_folder_nazwa(f)) : w != NULL ? w->nazwa : "?";
+        f = w == NULL ? 0 : w->rodzic;
+    }
+    c1_sciezka_tekst(nazwy, n, C1_CZ_TEKST_MOCNA, LISTA_X + LISTA_W - x, buf);
+    c1_zaokraglony(o, LISTA_X, SCIEZKA_Y, 32, 32, 8, c1_kolor(nad_w_gore && w_gore_mozna() ? m->najechanie : m->pole, 255));
+    c1_ikona(o, C1_IK_W_GORE, LISTA_X + 6, SCIEZKA_Y + 6, 20, c1_kolor(m->tekst2, w_gore_mozna() ? 255 : 70));
+    c1_tekst(o, C1_CZ_TEKST_MOCNA, x, SCIEZKA_Y + 22, buf, c1_kolor(m->tekst, 255), LISTA_X + LISTA_W - x);
+}
+
+/* "Wysuń" beside the name of stick nr, in its row of the places (0.30.0). */
+static void wysun(struct c1_obraz *o, const struct c1_motyw *m, int nr, int32_t y)
+{
+    char el[16];
+    /* c1: bez tłumaczenia — for the tests */
+    snprintf(el, sizeof el, nr > 1 ? "Wysuń %d" : "Wysuń", nr);
+    if (nad_wysun == nr && wysun_mozna(nr))
+        c1_zaokraglony(o, WYSUN_X, (float)y + 3, WYSUN_W, WYSUN_W, 6, c1_kolor(m->tekst, 28));
+    c1_ikona(o, C1_IK_WYSUN, WYSUN_X + 4, (float)y + 7, 16, c1_kolor(m->tekst2, wysun_mozna(nr) ? 255 : 70));
+    c1_el(C1_EL_PRZYCISK, el, WYSUN_X, y + 3, WYSUN_W, WYSUN_W, wysun_mozna(nr) ? 0 : C1_EL_NIEDOSTEPNY);
+}
+
+static void miejsca(struct c1_obraz *o, const struct c1_motyw *m)
+{
+#define X_MIEJSCE(n, nr, nazwa, ik) { nazwa, C1_IK_##ik },
+    static const struct {
+        const char *nazwa;
+        enum c1_ikona ik;
+    } t[] = { C1_FOLDERY(X_MIEJSCE) };
+#undef X_MIEJSCE
+    for (int i = 0; i <= C1_FOLDERY_MAKS + pen_ile(); i++) { /* the standard folders, Kosz, the sticks */
+        int kosz = i == C1_FOLDERY_MAKS, pendrive = i > C1_FOLDERY_MAKS ? pen_nr(i - C1_FOLDERY_MAKS - 1) : 0, wybrane;
+        int32_t y = i >= C1_FOLDERY_MAKS ? KOSZ_Y + (i - C1_FOLDERY_MAKS) * NAV_WIERSZ : NAV_Y + i * NAV_WIERSZ;
+        enum c1_ikona ik = pendrive ? C1_IK_DYSK : kosz ? (w_koszu ? C1_IK_KOSZ_PELNY : C1_IK_KOSZ) : t[i].ik;
+        uint32_t f = (uint32_t)i + 1, korzen = tu.folder;
+        while (!tu.pendrive && korzen > C1_FOLDERY_MAKS && wpis(korzen) != NULL) /* inside a user folder: its standard one */
+            korzen = wpis(korzen)->rodzic;
+        wybrane = pendrive ? tu.pendrive == pendrive : kosz ? tu.kosz : !tu.kosz && !tu.pendrive && korzen == f;
+        if (przec_cel_miejsca(i)) /* where a drop goes (0.8.2 step 6) */
+            rysuj_cel(o, m, 8, y, BOK - 16, NAV_WIERSZ - 4);
+        else if (wybrane || i == nad_miejscem)
+            c1_zaokraglony(o, 8, (float)y, BOK - 16, NAV_WIERSZ - 4, 8, c1_kolor(wybrane ? m->zaznaczenie : m->najechanie, 255));
+        const char *nazwa = pendrive ? pen_nazwa(pendrive) : kosz ? T("Kosz") : c1_t(t[i].nazwa);
+        char el[16];
+        /* c1: bez tłumaczenia — a stick's label is the user's: the tests know it by its number */
+        snprintf(el, sizeof el, pendrive > 1 ? "Pendrive %d" : "Pendrive", pendrive);
+        c1_ikona(o, ik, 18, (float)y + 6, 18, c1_kolor(wybrane ? m->tekst : m->tekst2, 255));
+        c1_tekst(o, wybrane ? C1_CZ_TEKST_MOCNA : C1_CZ_TEKST, 46, y + 20, nazwa, c1_kolor(wybrane ? m->tekst : m->tekst2, 255),
+                 pendrive ? WYSUN_X - 50 : 0);
+        c1_el(C1_EL_ZAKLADKA, pendrive ? el : nazwa, 8, y, BOK - 16, NAV_WIERSZ - 4, wybrane ? C1_EL_WYBRANY : 0);
+        if (pendrive)
+            wysun(o, m, pendrive, y);
+    }
+    c1_prostokat(o, 18, KOSZ_Y - 8, BOK - 36, 1, c1_kolor(m->tekst, 20));
+    c1_prostokat(o, BOK, C1_OKNO_TYTUL + 8, 1, apl.wys - C1_OKNO_TYTUL - 16, c1_kolor(m->tekst, 20));
+}
+
+/* The tests click by this line: the buttons of the place (and "Nowy folder" in the middle of an empty folder, as
+ * "w środku: Nowy folder"), logged when they change. */
+static void loguj_przyciski(const struct c1_przycisk *p, int n)
+{
+    static char ostatnio[240];
+    char buf[sizeof ostatnio];
+    struct c1_przycisk s;
+    size_t d = 0;
+    for (int i = 0; i < n; i++)
+        d += (size_t)snprintf(buf + d, sizeof buf - d, "%s%s %d,%d", i ? "; " : "", p[i].etykieta, p[i].x + p[i].w / 2,
+                              p[i].y + p[i].h / 2);
+    /* c1: napis do logu */
+    if (przycisk_pustego(&s))
+        snprintf(buf + d, sizeof buf - d, "%sw środku: %s %d,%d", n ? "; " : "", s.etykieta, s.x + s.w / 2, s.y + s.h / 2);
+    else
+        buf[d] = '\0';
+    if (strcmp(buf, ostatnio) == 0)
+        return;
+    memcpy(ostatnio, buf, sizeof ostatnio);
+    c1_log(TAG, "przyciski: %s", buf);
+}
+
+static void rysuj(struct c1_obraz *o, const struct c1_motyw *m)
+{
+    struct c1_przycisk p[PRZYCISKI_MAKS];
+    int n = przyciski(p), i;
+    loguj_przyciski(p, n);
+    miejsca(o, m);
+    sciezka(o, m);
+    for (i = 0; i < n; i++)
+        c1_przycisk(o, m, &p[i], C1_CZ_MALA_MOCNA, i == nad_przyciskiem && dostepny(rodzaje[i]), dostepny(rodzaje[i]));
+    rysuj_liste(o, m);
+    if (przycisk_pustego(&p[0]))
+        c1_przycisk(o, m, &p[0], C1_CZ_MALA_MOCNA, nad_pustym, dostepny(B_NOWY));
+    if (szczegoly_widac())
+        rysuj_szczegoly(o, m);
+    if (szczegoly_widac() && obraz_przycisk(&p[0]))
+        c1_przycisk(o, m, &p[0], C1_CZ_MALA_MOCNA, nad_tapeta, 1);
+    rysuj_stopke(o, m);
+    if (zapis_przycisk(&p[0]))
+        c1_przycisk(o, m, &p[0], C1_CZ_MALA_MOCNA, nad_przerwij, 1);
+    przec_rysuj(o, m); /* what is dragged */
+    menu_rysuj(o, m);  /* above everything */
+}
+
+/* 0.11.0 step 4: dragging between windows (ekran leads it: przeciaganie.c) */
+static void inne(const struct c1_komunikat *m)
+{
+    if (m->typ == C1_KOM_UPUSZCZANIE_CO || m->typ == C1_KOM_UPUSZCZANIE)
+        przec_obcy(m);
+    else if (m->typ == C1_KOM_PRZECIAGANIE_GDZIE)
+        przec_gdzie(m->a);
+    else if (m->typ == C1_KOM_PRZECIAGANIE_KONIEC)
+        przec_koniec(m->a, (uint32_t)m->b, (unsigned)m->c);
+}
+
+int main(void)
+{
+    apl.tag = TAG;
+    apl.numer = C1_APL_PLIKI;
+    apl.szer = OKNO_SZER;
+    apl.wys = OKNO_WYS;
+    apl.elastyczne = 1;
+    apl.rysuj = rysuj;
+    apl.wskaznik = wskaznik;
+    apl.klawisz = klawisz;
+    apl.przewin = przewin;
+    apl.zegar = przewin_zegar;
+    apl.inne = inne;
+    apl.wklej = wklej_nazwe;
+    apl.kanaly[0].fd = dane_start();
+    apl.kanaly[0].dane = dane_odbierz;
+    apl.kanaly[1].fd = FD_NADZORCA;
+    apl.kanaly[1].dane = nadzorca_odbierz;
+    pendrive_start();
+    zapis_start();
+    obrazy_start(apl.kanaly[0].fd);
+    /* the tests click by this line */
+    c1_log(TAG, "układ: miejsca od %d,%d co %d, Kosz %d,%d; wiersze od %d,%d co %d; w górę %d,%d; Pendrive %d,%d", BOK / 2,
+           NAV_Y + NAV_WIERSZ / 2, NAV_WIERSZ, BOK / 2, KOSZ_Y + NAV_WIERSZ / 2, LISTA_X + 120, WIERSZE_Y + WIERSZ / 2, WIERSZ,
+           LISTA_X + 16, SCIEZKA_Y + 16, BOK / 2, KOSZ_Y + NAV_WIERSZ + NAV_WIERSZ / 2);
+    c1_apl_uruchom(&apl);
+}

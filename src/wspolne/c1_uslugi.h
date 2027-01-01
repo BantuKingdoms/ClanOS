@@ -1,0 +1,359 @@
+/* C1 — identities of the native services and applications (ADR 0007).
+ *
+ * Every service runs with its own UID/GID (no supplementary groups, no capabilities). The numbers
+ * are fixed here because there is no user database in C1: the supervisor assigns them, the screen
+ * process checks message senders against them (SO_PASSCRED), the in-system test verifies them. */
+#ifndef C1_USLUGI_H
+#define C1_USLUGI_H
+
+#include <stdint.h>
+
+/* The system services: one line each — everything else follows from it: UIDs and profiles, the services nadzorca
+ * starts and restarts, their channels, Zasoby, the image contents, the tests (0.9.0 step 1). The sandbox of each service
+ * (its system calls and limits, with the reason for each) is KLATKA_<NAME> in src/nadzorca/profile.c — the build
+ * fails without it.
+ * X(NAME, profile, UID, program (= /rdzen/system/<program>, log tag C1-<NAME>), name shown in Zasoby,
+ *   when it starts: PRZY_STARCIE (and again after it ends) or NA_PROSBE (by its module in nadzorca, never again by itself),
+ *   its role at ekran (C1_ROLA_<role>; BRAK: not a client of ekran),
+ *   its channels from nadzorca, in this order from fd 3 — after the channel to ekran for a client of ekran
+ *   (KANAL_* in src/nadzorca/kanaly.h; skarbiec, ekran and the NA_PROSBE services get theirs from their module)).
+ * The profile numbers never change: skarbiec stores data by owner = profile number (c1_komunikat.h, C1_WL_*). A new
+ * row here, in C1_APLIKACJE or in C1_STREFY takes C1_PROFIL_NASTEPNY — the numbers of FILMY, POSREDNIK and of each zone's
+ * film decoder and broker follow the last of them by themselves: those own no data, so their numbers may move.
+ * The order is the order of starting: skarbiec first (ekran gets its channel to it at start). */
+#define C1_SYSTEM(X)                                                                                                    \
+    X(SKARBIEC, 8, 103, "skarbiec", "Skarbiec (dane)", PRZY_STARCIE, BRAK, ())                 /* Blob Vault */  \
+    X(EKRAN, 2, 101, "ekran", "Ekran (kompozytor okien)", PRZY_STARCIE, BRAK, ())                                     \
+    X(WEJSCIE, 1, 100, "wejscie", "Wejście (klawiatura, mysz)", PRZY_STARCIE, WEJSCIE, (KANAL_WEJSC))                  \
+    X(GUI, 3, 102, "gui", "Pulpit", PRZY_STARCIE, POWLOKA, (KANAL_PULPITU, KANAL_BATERII, KANAL_SKARBCA))               \
+    /* The password screen: instead of gui while the vault waits for its password; over it after sleep (0.29.0) */ \
+    X(LOGOWANIE, 9, 104, "logowanie", "Ekran logowania", PRZY_STARCIE, LOGOWANIE,                                      \
+      (KANAL_HASLA, KANAL_STANU_HASLA, KANAL_SKARBCA))                                                                  \
+    X(INSTALATOR, 10, 105, "instalator", "Instalator (zapis dysku)", NA_PROSBE, BRAK, ()) /* Writes the disk */    \
+    X(CZYTNIK, 15, 106, "czytnik", "Czytnik pendrive'a", NA_PROSBE, BRAK, ()) /* 0.8.0: a USB stick, read only */       \
+    X(PISARZ, 31, 113, "pisarz", "Zapis na pendrive", NA_PROSBE, BRAK, ()) /* 0.30.0: onto a USB stick, after a gesture */ \
+    /* 0.31.0 (ADR 0122): reads for nadzorca what C1 did not make — a C1-EFI, a partition table, boot entries; one question */ \
+    X(ZWIADOWCA, 32, 114, "zwiadowca", "Zwiadowca (czyta nośniki dla nadzorcy)", NA_PROSBE, BRAK, ())                \
+    X(DEKODER, 16, 107, "dekoder", "Dekoder obrazów", NA_PROSBE, BRAK, ())    /* 0.8.0: one picture, then it ends */ \
+    /* 0.9.0 (ADR 0039): the address from the router (DHCP) for the card with a cable; nadzorca sets it */          \
+    /* 0.9.1 (ADR 0041): + Wi-Fi — the networks around, logging in with a password; the remembered networks in skarbiec */ \
+    X(SIEC, 18, 108, "siec", "Sieć (adres od routera, Wi-Fi)", PRZY_STARCIE, BRAK, (KANAL_SIECI, KANAL_SKARBCA))      \
+    /* 0.12.0 step 1 (ADR 0054): sound — the only process with the sound card; its clients get a channel from nadzorca  \
+     * (nadzorca/dzwiek.c) */                                                                                        \
+    X(DZWIEK, 24, 111, "dzwiek", "Dźwięk (karta dźwiękowa)", PRZY_STARCIE, BRAK, (KANAL_DZWIEKU))                    \
+    /* 0.31.5 (ADR 0127): Bluetooth — pairing, keyboards and mice, headphones; the kernel's sockets and /dev/uhid from   \
+     * nadzorca (nadzorca/bluetooth.c), the remembered devices with their keys in skarbiec */                         \
+    X(BLUETOOTH, 33, 115, "bluetooth", "Bluetooth (klawiatury, myszy, słuchawki)", PRZY_STARCIE, BRAK,                \
+      (KANAL_BLUETOOTH, KANAL_SKARBCA))                                                                                \
+    /* 0.17.5 (ADR 0084): one music file (MP3, FLAC, WAV, Ogg Vorbis) → its description or its samples, then it ends;  \
+     * Muzyka asks nadzorca for it (muzyka.c), as Podgląd for the picture decoder */                                  \
+    X(DEKODER_MUZYKI, 29, 112, "dekoder_muzyki", "Dekoder muzyki", NA_PROSBE, BRAK, ())                            \
+    /* 0.10.9 step 2 (ADR 0049 pkt 2, 3): the film decoder — this row: nadzorca's question at boot, what the card      \
+     * decodes (then it ends); the decoder of each zone follows from the zone's row (C1_PROFIL_FILMY_<ZONE>, below) */ \
+    X(FILMY, C1_PROFIL_FILMY_NR, 109, "filmy", "Dekoder filmów (karta graficzna)", NA_PROSBE, BRAK, ())             \
+    /* 0.10.9 step 5 (ADR 0049 pkt 7): the graphics broker — this row: nadzorca's question at boot, whether the card    \
+     * can serve fast graphics (then it ends); the broker of each zone follows from the zone's row, as for FILMY */  \
+    X(POSREDNIK, C1_PROFIL_POSREDNIK_NR, 110, "posrednik", "Pośrednik grafiki (karta graficzna)", NA_PROSBE, BRAK, ())
+
+/* The native applications: one line each — everything else (UIDs, profiles, the Start menu, window names,
+ * Zasoby, the sandbox profile, the image contents, the tests) follows from it.
+ * X(NAME, application number, profile, UID, program (= directory src/aplikacje/<program>), log tag,
+ *   title, description in the Start menu, icon (C1_IK_<icon>), on the bottom bar and the desktop at the first start —
+ *   the owner moves them later, 0.7.5; -1: a window of C1 itself, never in the Start menu, ADR 0030 —,
+ *   its channels from nadzorca from fd 4 (fd 3 is its channel to ekran; KANAL_* in src/nadzorca/kanaly.h),
+ *   its memory limit in MiB (cgroup; 32 MiB by default — Podgląd 128, Notatki and Muzyka 64)).
+ *   The numbers never change (the profile is the owner of the application's data in skarbiec); a new application
+ *   takes the next ones. Applications start on request of gui and are not restarted (the user starts them again). */
+#define C1_APLIKACJE(X)                                                                                         \
+    /* 0.20.5: skarbiec keeps the city of its second clock (C1_OB_MIASTO) */                                    \
+    X(ZEGAR, 1, 4, 200, "zegar", "C1-ZEGAR", "Zegar", "Godzina i data", ZEGAR, 1, (KANAL_SKARBCA), 32)          \
+    X(NOTATKI, 2, 5, 201, "notatki", "C1-NOTATKI", "Notatki", "Twoje notatki, zaszyfrowane", NOTATKI, 1,        \
+      (KANAL_SKARBCA, KANAL_PLIKU), 64)                                                                         \
+    X(USTAWIENIA, 3, 6, 202, "ustawienia", "C1-USTAWIENIA", "Ustawienia", "Wygląd, ekran, mysz, bateria, hasło", \
+      USTAWIENIA, 1, (KANAL_USTAWIEN, KANAL_SKARBCA, KANAL_DO_SIECI, KANAL_AKTUALIZACJI), 32)                   \
+    X(ZASOBY, 4, 7, 203, "zasoby", "C1-ZASOBY", "Zasoby", "Procesor, pamięć, bateria", ZASOBY, 1, (KANAL_ZASOBOW), 32) \
+    X(INSTALACJA, 5, 11, 204, "instalacja", "C1-INSTALACJA", "Instalator", "Instalacja na dysku, Secure Boot", \
+      DYSK, 0, (KANAL_INSTALACJI), 32)                                                                          \
+    X(KALKULATOR, 6, 12, 205, "kalkulator", "C1-KALKULATOR", "Kalkulator", "Działania, procenty, pamięć",          \
+      KALKULATOR, 1, (), 32)                                                                                    \
+    X(PLIKI, 7, 13, 206, "pliki", "C1-PLIKI", "Pliki", "Foldery, pliki i Kosz", FOLDER, 1,                       \
+      (KANAL_SKARBCA, KANAL_PLIKU, KANAL_PENDRIVE), 32)                                                         \
+    X(WYBOR, 8, 14, 207, "wybor", "C1-WYBOR", "Wybór pliku", "Okno, w którym wybierasz plik dla aplikacji", FOLDER, -1, \
+      (KANAL_SKARBCA), 32)                                                                                      \
+    X(PODGLAD, 9, 17, 208, "podglad", "C1-PODGLAD", "Podgląd", "Zdjęcia i obrazy", OBRAZ, 0,                    \
+      (KANAL_SKARBCA, KANAL_PLIKU, KANAL_DEKODERA), 128)                                                        \
+    /* 0.14.0 step 2a (ADR 0066 pkt 5; the owner's D1: A — its own window): the applications from the Sklep, install and \
+     * remove; what it knows comes from nadzorca (sklep_okno.c) — never a path, never the catalog's bytes */          \
+    X(SKLEP, 10, 26, 209, "sklep", "C1-SKLEP", "Sklep", "Aplikacje do zainstalowania", SKLEP, 0, (KANAL_SKLEPU), 32) \
+    /* 0.17.5 (ADR 0084): music from the folder Muzyka — the library, playing; the files through the music decoder  \
+     * (KANAL_MUZYKI: the decoder and the channel to the sound service), never a byte of them read by itself */       \
+    X(MUZYKA, 11, 28, 210, "muzyka", "C1-MUZYKA", "Muzyka", "Twoja muzyka: MP3, FLAC, WAV, Ogg", MUZYKA, 0,        \
+      (KANAL_SKARBCA, KANAL_PLIKU, KANAL_MUZYKI), 64)
+
+/* 0.14.0 step 1 (ADR 0066, T1): what a zone may use — one line each; a zone's row ORs the bits it has (its column
+ * `zgody`). Only the row decides: an image (from the release or, from step 2, from the Sklep) never brings permissions.
+ * X(NAME, bit, the words after "Ma dostęp do: " in the Sklep (step 2)) */
+#define C1_ZGODY(X)                                                                                                     \
+    X(INTERNET, 0, "internetu")       /* connections through Raptor Bridge (D3: the internet) */                     \
+    X(HOSTY, 1, "serwerów wydań C1")  /* only the hosts of C1_HOSTY_POBIERANIA (the download zone, 0.10.5) */        \
+    X(GLOSNIKI, 2, "głośników")       /* a client of the sound service (0.12.0 step 3) */                            \
+    X(MIKROFON, 3, "mikrofonu")       /* may hear the microphone — with the session's switch on (0.13.5, ADR 0065) */ \
+    X(ROZMOWY, 4, "rozmów głosowych") /* UDP through Raptor Bridge (0.14.0 step 4, ADR 0071: voice calls; D3 as INTERNET) */ \
+    X(PLIKI, 5, "plików, które jej dasz") /* 0.28.5 (ADR 0104): takes files from Pliki after the user's gesture, gives \
+                                           * them back (ADR 0052) */                                              \
+    X(ROUTER, 6, "strony ustawień routera") /* 0.31.0 (RYZYKA R85): D3's "and the router" — only the ordinary session */ \
+    X(POWIADOMIENIA, 7, "powiadomień") /* 0.32.0 (ADR 0128): its program may notify — while its switch is on */
+#define C1_X_ZGODA(n, bit, ...) C1_ZGODA_##n = 1u << (bit),
+enum c1_zgoda { C1_ZGODY(C1_X_ZGODA) };
+
+/* 0.10.0 (ADR 0042): the zones — each a micro machine with its own kernel, run by its own VMM process (program
+ * /rdzen/system/strefa, log tag C1-STREFA); one line each, everything else follows from it: the profile and the UID of
+ * its VMM (KLATKA_STREFA in src/nadzorca/profile.c with the row's memory), the frame ekran draws, Zasoby, the tests.
+ * X(NAME, zone number, profile, UID, image (/rdzen/strefy/<obraz>.img), title, session ("": none), memory of the guest
+ *   in MiB, processors (the most it gets — since 0.11.2 never more than the computer has: strefa/kvm.c; 0.11.3–0.24.3
+ *   the browser's sessions and Discord had C1_STREFA_PROCESORY_MAKS — every processor of the computer; 0.24.4, #45: the
+ *   browser 8, Discord 4 — enough for their work, and each idle processor of a zone is one more to wake), the frame
+ *   colour 0xRRGGBB, JEDNORAZOWA (forgets everything when closed) or STALA (its disk in skarbiec — 0.10.0 step 5; the
+ *   default: the user changes it in Ustawienia → Przeglądarka, nadzorca keeps the choice),
+ *   icon (C1_IK_<icon>) of its mark, 1: the guest's console lines go to C1's log (the test zone only; others: counted),
+ *   its line in the Start menu ("": not there; 0.10.0 step 2), 1: it has a window (0: the download zone of 0.10.5 step 2,
+ *   ADR 0046 — no window, no display or input devices; it downloads updates and gives C1 the bytes), 1: fast graphics
+ *   and films with the card on by default in its session (0.10.9 step 6, the owner's D5: Ogólna yes, Bank and Prywatna
+ *   no; the user changes it in Ustawienia → Przeglądarka; only where the card can — ADR 0049), where its files come from
+ *   in Pliki (0.11.0 step 2, ADR 0052: "z przeglądarki", with the session's name after " · "),
+ *   0.14.0 step 1 (ADR 0066): its BASE IMAGE (obraz bazowy: "baza" — the libraries and our programs every application
+ *   shares, ADR 0064 pkt 8; then `image` is only the application's own layer on it, "": none — the download zone;
+ *   "" — `image` is the whole image: the test zone), its PERMISSIONS (zgody: C1_ZGODA_* ORed — what it may use; C1 gives
+ *   it nothing else, whatever its image says; ADR 0064 pkt 3),
+ *   0.14.0 step 1b (ADR 0066 pkt 4): WHERE ITS IMAGE COMES FROM (WYDANIE: with the release of C1 — the A/B slot, the core;
+ *   SKLEP: an application from the Sklep — its layer in skarbiec, installed by nadzorca: sklep.c) and its description in
+ *   the Sklep ("" for the zones of the release)), the MB of its maker's package it downloads itself at its first opening
+ *   (ADR 0070; 0: none — the Sklep window says it beside "Zainstaluj").
+ * The numbers never change (a STALA zone's disk in skarbiec belongs to its profile). The test zone's image is only in
+ * the test image: the production image has no file for it, nadzorca refuses to start it. 0.10.0 step 2 (ADR 0043, D2):
+ * the browser's sessions — each its own zone (machine, colour, UID); since step 5 Ogólna and Bank remember, Prywatna
+ * forgets (the test zone remembers: test-strefa checks the disk). 0.14.0 step 1b: the test application — the first row from
+ * the Sklep (the test image only: its root hash is in the test core, /rdzen/strefy/<obraz>.sklep), no permissions at
+ * all (test-sklep: no network, no sound, no UDP). 0.14.0 step 3 (ADR 0070): Discord — the internet (Raptor Bridge, as the
+ * browser: D3, no local network) and the speakers; it remembers (its login), 768 MiB to start with (the owner's
+ * decision 2026-12-02 after the measurement — ADR 0064 pkt 7 said 500), its colour; 0.14.0 step 4 (ADR 0071): also the
+ * microphone (its switch on from the start — the owner's D5) and voice calls (UDP); its layer has only libraries —
+ * Discord itself comes from its maker's site (gosc/aplikacja.c, ADR 0064 pkt 5). 0.28.5 (ADR 0104, 0105): LibreOffice —
+ * whole from Debian's packages, with no permission but the files the user opens in it (no network, no sound). 0.32.6
+ * (ADR 0132): Spotify — the internet and the speakers, nothing else; as Discord, its layer has only libraries. */
+/* 0.11.3: the most processors of one zone — its MP table gives each an 8-bit APIC id (0..253; the I/O APIC 254, 255
+ * means "all"); the zone kernel's NR_CPUS (jadro/strefa.config) is at least this */
+#define C1_STREFA_PROCESORY_MAKS 254
+#define C1_STREFY(X)                                                                                                    \
+    X(PROBNA, 1, 19, 300, "probna", "Strefa próbna", "", 128, 1, 0xA8834A, STALA, EKRAN, 1, "", 1, 0,                \
+      "ze strefy próbnej", "", C1_ZGODA_INTERNET | C1_ZGODA_GLOSNIKI | C1_ZGODA_MIKROFON | C1_ZGODA_ROZMOWY | C1_ZGODA_PLIKI | \
+      C1_ZGODA_ROUTER | C1_ZGODA_POWIADOMIENIA, WYDANIE, "", 0)                                                          \
+    X(OGOLNA, 2, 20, 301, "przegladarka", "Przeglądarka", "Ogólna", 1536, 8, 0x5F8A6A, STALA,                           \
+      PRZEGLADARKA, 0, "Strony internetowe", 1, 1, "z przeglądarki", "baza",                 \
+      C1_ZGODA_INTERNET | C1_ZGODA_GLOSNIKI | C1_ZGODA_MIKROFON | C1_ZGODA_PLIKI | C1_ZGODA_ROUTER | C1_ZGODA_POWIADOMIENIA, \
+      WYDANIE, "", 0)                                                                                                   \
+    X(BANK, 3, 21, 302, "przegladarka", "Przeglądarka", "Bank", 1536, 8, 0x4A6FA5, STALA,                               \
+      PRZEGLADARKA, 0, "", 1, 0, "z przeglądarki", "baza",                             \
+      C1_ZGODA_INTERNET | C1_ZGODA_GLOSNIKI | C1_ZGODA_MIKROFON | C1_ZGODA_PLIKI | C1_ZGODA_POWIADOMIENIA, WYDANIE, "", 0) \
+    X(PRYWATNA, 4, 22, 303, "przegladarka", "Przeglądarka", "Prywatna", 1536, 8, 0x8B6AA8,                              \
+      JEDNORAZOWA, PRZEGLADARKA, 0, "", 1, 0, "z przeglądarki", "baza",                                         \
+      C1_ZGODA_INTERNET | C1_ZGODA_GLOSNIKI | C1_ZGODA_MIKROFON | C1_ZGODA_PLIKI | C1_ZGODA_POWIADOMIENIA, WYDANIE, "", 0) \
+    X(POBIERANIE, 5, 23, 304, "", "Pobieranie aktualizacji", "", 384, 1, 0x8D8A84, JEDNORAZOWA, AKTUALIZACJE, 0, "", \
+      0, 0, "ze strefy pobierania", "baza", C1_ZGODA_HOSTY, WYDANIE, "", 0)                                     \
+    X(APLIKACJA_PROBNA, 6, 25, 305, "aplikacja-probna", "Aplikacja próbna", "", 128, 1, 0x6A8D8A, JEDNORAZOWA, EKRAN, \
+      1, "Aplikacja ze Sklepu do testów", 1, 0, "z aplikacji próbnej", "baza", C1_ZGODA_PLIKI, SKLEP, "Strefa próbna jako aplikacja ze Sklepu (tylko testy)", 0) \
+    X(DISCORD, 7, 27, 306, "discord", "Discord", "", 768, 4, 0x5865F2, STALA, DISCORD, 0,                               \
+      "Czat i serwery", 1, 1, "z Discorda", "baza",                                     \
+      C1_ZGODA_INTERNET | C1_ZGODA_GLOSNIKI | C1_ZGODA_MIKROFON | C1_ZGODA_ROZMOWY | C1_ZGODA_PLIKI | C1_ZGODA_POWIADOMIENIA, SKLEP, \
+      "Czat i serwery Discorda. Przy pierwszym uruchomieniu C1 pobiera Discorda od jego twórców (ok. 100 MB), potem każdą nową wersję.", 100) \
+    X(LIBREOFFICE, 8, 30, 307, "libreoffice", "LibreOffice", "", 1024, 4, 0x18A303, STALA, LIBREOFFICE, 0,              \
+      "Dokumenty, arkusze, prezentacje", 1, 0, "z LibreOffice", "baza", C1_ZGODA_PLIKI, SKLEP,                       \
+      "Dokumenty, arkusze i prezentacje, także z Worda, Excela i PowerPointa. Działa bez internetu: widzi tylko pliki, które w nim otworzysz.", 0) \
+    X(SPOTIFY, 9, 34, 308, "spotify", "Spotify", "", 768, 4, 0x1DB954, STALA, SPOTIFY, 0,                               \
+      "Muzyka i podcasty", 1, 1, "ze Spotify", "baza", C1_ZGODA_INTERNET | C1_ZGODA_GLOSNIKI, SKLEP,                    \
+      "Muzyka i podcasty ze Spotify. Przy pierwszym uruchomieniu C1 pobiera Spotify od jego twórców (ok. 180 MB). Zalogujesz się telefonem (kod z ekranu) albo w przeglądarce.", 180)
+
+/* 0.10.9 step 2 (ADR 0049 pkt 2): the film decoder of each zone — derived from the zone's row: its own UID
+ * (C1_UID_FILMY_STREF + the zone's number) and profile (C1_PROFIL_FILMY + the number: its sandbox KLATKA_FILMY, its own
+ * cgroup filmy-<nr>, the zone's memory counts it), program filmy; nadzorca starts it with its zone (filmy.c).
+ * 0.10.9 step 5 (ADR 0049 pkt 7): the graphics broker of each zone — the same way: UID C1_UID_POSREDNIK_STREF + the
+ * number, profile C1_PROFIL_POSREDNIK + the number (KLATKA_POSREDNIK, cgroup posrednik-<nr>), program posrednik.
+ * The UIDs in hundreds: 1xx the services, 2xx the applications, 3xx the zones' VMMs, 4xx their film decoders, 5xx their
+ * brokers (0.26.0, ADR 0097: a hundred each, so that no zone's number reaches the next group; c1_uslugi.c checks it).
+ * 0.31.0 (ADR 0124): the connector of each zone — 6xx, profile C1_PROFIL_LACZNIK + the number (KLATKA_LACZNIK, cgroup
+ * lacznik-<nr>), program lacznik; nadzorca starts it when the zone's VMM asks (laczniki.c). */
+#define C1_UID_LADOWACZ 116 /* 0.33.0 (ADR 0134): standalone module loader (not in C1_SYSTEM: nadzorca has no CAP_SYS_MODULE) */
+#define C1_UID_FILMY_STREF 400
+#define C1_UID_POSREDNIK_STREF 500
+#define C1_UID_LACZNIK_STREF 600
+#define C1_X_UID_S(n, profil, uid, ...) C1_UID_##n = uid,
+#define C1_X_UID_A(n, apl, profil, uid, ...) C1_UID_##n = uid,
+#define C1_X_UID_Z(n, nr, profil, uid, ...) C1_UID_STREFA_##n = uid,
+#define C1_X_UID_F(n, nr, ...) C1_UID_FILMY_##n = C1_UID_FILMY_STREF + nr,
+#define C1_X_UID_P(n, nr, ...) C1_UID_POSREDNIK_##n = C1_UID_POSREDNIK_STREF + nr,
+#define C1_X_UID_L(n, nr, ...) C1_UID_LACZNIK_##n = C1_UID_LACZNIK_STREF + nr,
+enum c1_uid { C1_SYSTEM(C1_X_UID_S) C1_APLIKACJE(C1_X_UID_A) C1_STREFY(C1_X_UID_Z) C1_STREFY(C1_X_UID_F)
+                  C1_STREFY(C1_X_UID_P) C1_STREFY(C1_X_UID_L) };
+
+/* Roles of clients of the screen process (who is on the other end of a channel). */
+enum c1_rola {
+    C1_ROLA_BRAK = 0,      /* not a client of ekran (C1_SYSTEM: skarbiec, the services nadzorca starts on request) */
+    C1_ROLA_WEJSCIE = 1,   /* input events (c1_zdarzenie) */
+    C1_ROLA_POWLOKA = 2,   /* the desktop shell (gui): panels, window list, launching apps */
+    C1_ROLA_APLIKACJA = 3, /* a native application: windows only */
+    C1_ROLA_LOGOWANIE = 4, /* the password screen: one full-screen panel, gets every key */
+    C1_ROLA_STREFA = 5,    /* the VMM of a zone (0.10.0, ADR 0042): one window, its frame and mark drawn by ekran */
+    C1_ROLA_TEST = 6,      /* 0.10.2 step 2 (ADR 0045): the test program (test image only, through TEST_POLACZ) — no
+                            * surfaces; asks what is on the screen (OPIS_PYTANIE) */
+};
+#define C1_ROLA_MAKS 6
+
+/* Native applications: only the number travels between gui, nadzorca and ekran. */
+#define C1_X_APL(n, apl, ...) C1_APL_##n = apl,
+#define C1_X_LICZ(...) +1
+enum c1_aplikacja { C1_APLIKACJE(C1_X_APL) };
+enum { C1_APL_MAKS = 0 C1_APLIKACJE(C1_X_LICZ) }; /* numbered 1..C1_APL_MAKS (checked in c1_uslugi.c) */
+
+/* Zones: only the number travels between gui, nadzorca and ekran. */
+#define C1_X_STREFA(n, nr, ...) C1_STREFA_##n = nr,
+enum c1_strefa_nr { C1_STREFY(C1_X_STREFA) };
+enum { C1_STREFY_MAKS = 0 C1_STREFY(C1_X_LICZ) }; /* numbered 1..C1_STREFY_MAKS (checked in c1_uslugi.c) */
+/* 0.26.0 (ADR 0097): the most zones the messages can name — a set of zones travels as the bits of one int32 */
+#define C1_STREFY_GRANICA 30
+/* 0.26.0: the channels skarbiec and the sound service serve at once — they grow with the tables, as do the descriptors of
+ * their sandboxes (src/nadzorca/profile.c). skarbiec: an application and a zone each has one, a zone from the Sklep also
+ * its image's; + ekran, gui, siec, bluetooth, nadzorca, the login screen, two spare. Sound: a zone each; + gui, Ustawienia,
+ * Muzyka, bluetooth, the test program, one spare. */
+#define C1_SKARB_NARAZ (8 + C1_APL_MAKS + 2 * C1_STREFY_MAKS)
+#define C1_DZW_NARAZ (6 + C1_STREFY_MAKS)
+enum c1_trwalosc { C1_JEDNORAZOWA = 0, C1_STALA = 1 };
+#define C1_STREFA_CEL_MAKS 95 /* 0.10.5: what the download zone downloads, its VMM's argv[4] (src/strefa/linia.h) */
+
+/* A zone's row as a structure (c1_strefa). */
+struct c1_strefa_opis {
+    int nr, profil, uid;
+    const char *obraz, *tytul, *sesja;
+    unsigned pamiec_mib, procesory;
+    unsigned kolor;          /* 0xRRGGBB */
+    int trwalosc;            /* C1_JEDNORAZOWA / C1_STALA */
+    int ikona;               /* C1_IK_* (c1_rysuj.h) */
+    int log_goscia;
+    int okno;                /* 1: a window at ekran; 0: none (the download zone) */
+    int grafika;             /* 0.10.9 step 6 (D5): fast graphics (and films) on by default in its session */
+    const char *baza;        /* 0.14.0 step 1: its base image ("": `obraz` is the whole image) */
+    unsigned zgody;          /* 0.14.0 step 1: C1_ZGODA_* */
+    int zrodlo;              /* 0.14.0 step 1b: C1_OBRAZ_WYDANIE / C1_OBRAZ_SKLEP */
+    const char *opis;        /* 0.14.0 step 1b: its description in the Sklep ("": a zone of the release) */
+    const char *menu;        /* its line in the Start menu ("": none) — the Sklep shows it under the name */
+    unsigned paczka_mib;     /* the Sklep: about how many MB it downloads itself at its first opening (its maker's package,
+                              * ADR 0070; 0: nothing) — the Sklep says it beside "Zainstaluj" */
+};
+/* 0.14.0 step 1b (ADR 0066 pkt 4): where a zone's image comes from — its row's column */
+enum c1_zrodlo_obrazu { C1_OBRAZ_WYDANIE = 0, C1_OBRAZ_SKLEP = 1 };
+/* 1: the zone's row gives it permission `zgoda` (C1_ZGODA_*); 0 also for no zone. */
+static inline int c1_strefa_moze(const struct c1_strefa_opis *z, unsigned zgoda)
+{
+    return z != (const struct c1_strefa_opis *)0 && (z->zgody & zgoda) != 0;
+}
+/* 0.31.0 (ADR 0120): the router's own pages — only with C1_ZGODA_ROUTER; on the test copy of C1 also what fetches from the
+ * test server, which stands at the router's address (QEMU): the download zone and the Sklep's applications. */
+static inline int c1_strefa_do_routera(const struct c1_strefa_opis *z, int kopia_testowa)
+{
+    return c1_strefa_moze(z, C1_ZGODA_ROUTER) ||
+           (kopia_testowa && z != (const struct c1_strefa_opis *)0 && (!z->okno || z->zrodlo == C1_OBRAZ_SKLEP));
+}
+/* 1: zone `nr`'s image comes from the Sklep (0.14.0 step 1b; inline: the checks of messages link no table). */
+#define C1_X_ZE_SKLEPU(n_, nr_, profil_, uid_, obraz_, tytul_, sesja_, pamiec_, procesory_, kolor_, trwalosc_, ikona_, \
+                       log_, menu_, okno_, grafika_, poch_, baza_, zgody_, zrodlo_, opis_, paczka_)          \
+    || (nr == (nr_) && C1_OBRAZ_##zrodlo_ == C1_OBRAZ_SKLEP)
+static inline int c1_strefa_ze_sklepu(int nr)
+{
+    return 0 C1_STREFY(C1_X_ZE_SKLEPU);
+}
+/* 1: zone `nr` can be offered for a file (0.28.5, ADR 0104): its row takes files, and it is a session of the browser or an
+ * application from the Sklep — whether that one is installed only gui knows (C1_UST_PROGRAMY). */
+#define C1_X_Z_PLIKAMI(n_, nr_, profil_, uid_, obraz_, tytul_, sesja_, pamiec_, procesory_, kolor_, trwalosc_, ikona_, \
+                       log_, menu_, okno_, grafika_, poch_, baza_, zgody_, zrodlo_, opis_, paczka_)          \
+    || (nr == (nr_) && ((zgody_) & C1_ZGODA_PLIKI) != 0 && (sizeof(sesja_) > 1 || C1_OBRAZ_##zrodlo_ == C1_OBRAZ_SKLEP))
+static inline int c1_strefa_z_plikami(int nr)
+{
+    return 0 C1_STREFY(C1_X_Z_PLIKAMI);
+}
+/* 1: zone `nr` also gets the browser's layer of this C1 (0.32.7, ADR 0133): its application opens links — Spotify logs in in a
+ * browser of the same computer, which answers it on 127.0.0.1 — and nothing outside the zone can open them for it. */
+static inline int c1_strefa_z_przegladarka(int nr)
+{
+    return nr == C1_STREFA_SPOTIFY;
+}
+/* 0.32.0 (ADR 0128): the zones (bit nr - 1) whose program may notify, by their rows; those whose notifications show from the
+ * start — the others (Bank, Prywatna: whoever looks at the screen reads them; a new row) wait for the user's switch —; and
+ * those that show now, with the switches the user moved (C1_UST_POWIAD_STREFY). */
+#define C1_X_Z_POWIADOMIENIAMI(n_, nr_, profil_, uid_, obraz_, tytul_, sesja_, pamiec_, procesory_, kolor_, trwalosc_, ikona_, \
+                               log_, menu_, okno_, grafika_, poch_, baza_, zgody_, zrodlo_, opis_, paczka_)          \
+    | (((zgody_) & C1_ZGODA_POWIADOMIENIA) != 0 ? (int32_t)(1u << ((nr_) - 1)) : 0)
+#define C1_STREFY_Z_POWIADOMIENIAMI (0 C1_STREFY(C1_X_Z_POWIADOMIENIAMI))
+#define C1_STREFY_POWIAD_OD_RAZU \
+    ((int32_t)(1u << (C1_STREFA_PROBNA - 1) | 1u << (C1_STREFA_OGOLNA - 1) | 1u << (C1_STREFA_DISCORD - 1)))
+static inline int32_t c1_powiad_strefy(int32_t przestawione)
+{
+    return (C1_STREFY_POWIAD_OD_RAZU ^ przestawione) & C1_STREFY_Z_POWIADOMIENIAMI;
+}
+/* 1: `profil` is the profile of a zone's VMM (the owner of its disk in skarbiec, 0.10.0 step 5). */
+#define C1_X_PROFIL_STREFY(n, nr, profil, ...) || p == (profil)
+static inline int c1_profil_strefy(int p)
+{
+    return 0 C1_STREFY(C1_X_PROFIL_STREFY);
+}
+/* The zone with number `nr` (1..C1_STREFY_MAKS), or NULL. */
+const struct c1_strefa_opis *c1_strefa(int nr);
+/* 0.14.0 (porządki): the words of zone nr's permissions, in the table's order ("internetu", "głośników"…, C1_ZGODY);
+ * how many (at most maks) — the Sklep and Ustawienia → Aplikacje say "Ma dostęp do: …" with them */
+int c1_zgody_slowa(int nr, const char **slowa, int maks);
+/* The zone whose VMM has profile `profil`, or NULL. */
+const struct c1_strefa_opis *c1_strefa_profilu(int profil);
+
+/* Sandbox profiles the supervisor knows (also used for test probes in the test image): the rows' own numbers without a
+ * gap, then FILMY and the zones' film decoders, then POSREDNIK and the zones' brokers (0.26.0: counted, not written), then the
+ * zones' connectors (0.31.0). */
+enum { C1_PROFIL_NASTEPNY = 1 - 2 C1_SYSTEM(C1_X_LICZ) C1_APLIKACJE(C1_X_LICZ) C1_STREFY(C1_X_LICZ) }; /* the number of a
+                                                                * new row; − 2: FILMY and POSREDNIK, which come after it */
+#define C1_PROFIL_FILMY_NR (0 + C1_PROFIL_NASTEPNY)
+#define C1_PROFIL_POSREDNIK_NR (C1_PROFIL_FILMY_NR + C1_STREFY_MAKS + 1)
+#define C1_PROFIL_LACZNIK (C1_PROFIL_POSREDNIK_NR + C1_STREFY_MAKS) /* + the zone's number: its connector (no row of its own) */
+#define C1_X_PROFIL_S(n, profil, ...) C1_PROFIL_##n = profil,
+#define C1_X_PROFIL_A(n, apl, profil, ...) C1_PROFIL_##n = profil,
+#define C1_X_PROFIL_Z(n, nr, profil, ...) C1_PROFIL_STREFA_##n = profil,
+#define C1_X_PROFIL_F(n, nr, ...) C1_PROFIL_FILMY_##n = C1_PROFIL_FILMY + nr, /* 0.10.9 step 2: the zone's film decoder */
+#define C1_X_PROFIL_P(n, nr, ...) C1_PROFIL_POSREDNIK_##n = C1_PROFIL_POSREDNIK + nr, /* 0.10.9 step 5: its broker */
+#define C1_X_PROFIL_L(n, nr, ...) C1_PROFIL_LACZNIK_##n = C1_PROFIL_LACZNIK + nr, /* 0.31.0: its connector */
+enum c1_profil_nr { C1_SYSTEM(C1_X_PROFIL_S) C1_APLIKACJE(C1_X_PROFIL_A) C1_STREFY(C1_X_PROFIL_Z) C1_STREFY(C1_X_PROFIL_F)
+                        C1_STREFY(C1_X_PROFIL_P) C1_STREFY(C1_X_PROFIL_L) };
+enum { C1_PROFIL_MAKS = 0 C1_SYSTEM(C1_X_LICZ) C1_APLIKACJE(C1_X_LICZ) C1_STREFY(C1_X_LICZ) C1_STREFY(C1_X_LICZ)
+                           C1_STREFY(C1_X_LICZ) C1_STREFY(C1_X_LICZ) }; /* 1..MAKS */
+/* The zone whose film decoder has profile `p` (1..C1_STREFY_MAKS), or 0. */
+static inline int c1_profil_filmow(int p)
+{
+    return p > C1_PROFIL_FILMY && p <= C1_PROFIL_FILMY + C1_STREFY_MAKS ? p - C1_PROFIL_FILMY : 0;
+}
+/* The zone whose graphics broker has profile `p` (1..C1_STREFY_MAKS), or 0 (0.10.9 step 5). */
+static inline int c1_profil_posrednika(int p)
+{
+    return p > C1_PROFIL_POSREDNIK && p <= C1_PROFIL_POSREDNIK + C1_STREFY_MAKS ? p - C1_PROFIL_POSREDNIK : 0;
+}
+/* The zone whose connector has profile `p` (1..C1_STREFY_MAKS), or 0 (0.31.0). */
+static inline int c1_profil_lacznika(int p)
+{
+    return p > C1_PROFIL_LACZNIK && p <= C1_PROFIL_LACZNIK + C1_STREFY_MAKS ? p - C1_PROFIL_LACZNIK : 0;
+}
+
+/* A profile's program name ("zegar") and the name Zasoby shows for it; NULL outside 1..C1_PROFIL_MAKS. */
+const char *c1_profil_program(int profil);
+const char *c1_profil_nazwa(int profil);
+/* The application with that number: its profile, or 0; its UID, or 0. */
+int c1_apl_profil(int apl);
+int c1_apl_uid(int apl);
+
+/* Exit code of a service that hit a forbidden system call (seccomp, c1_klatka_w_usludze). */
+#define C1_KOD_SECCOMP 159
+
+#endif

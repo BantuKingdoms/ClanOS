@@ -1,0 +1,3 @@
+# Luganda DRAFT, needs review by a fluent speaker. Not loaded by the build yet.
+"Cannot divide by zero" = "Tosobola kugabamu ziro"
+"Result out of range" = "Ekivaamu kisusse ekigero"

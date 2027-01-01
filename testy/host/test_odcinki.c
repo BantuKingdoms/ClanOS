@@ -1,0 +1,533 @@
+/* Host unit tests for format 2 of the Blob Vault (0.8.2, ADR 0036; src/skarbiec/odcinki.c, spis.c): segments, the
+ * spis and the tail, compaction one segment at a time, a power cut after every write (also a torn header), changed
+ * bytes, an old segment put back after it was used again, writes committed together (0.26.0) with a power cut anywhere in
+ * them and any part of what was not synced lost. A full vault, compaction in steps, growing and 70 000 objects:
+ * test_odcinki_pelny.c (split in 0.10.2 — the size limit). */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "c1_ram_dysk.h"
+#include "c1_test_host.h"
+#include "magazyn_wew.h"
+
+static struct c1_magazyn m;
+static uint8_t wynik[C1_MAG_MAKS_DANYCH], dane[C1_MAG_MAKS_DANYCH];
+
+/* ---- a model: objects "o<id>" of owner 7, their contents from (id, version) ---- */
+#define OBIEKTY 40
+static int wersja[OBIEKTY]; /* -1: none */
+
+static uint32_t tresc(int id, int w, uint32_t maks)
+{
+    uint32_t dl = (uint32_t)(id * 7919 + w * 1237) % maks, i;
+    for (i = 0; i < dl; i++)
+        dane[i] = (uint8_t)(id * 31 + w * 17 + i * 7);
+    return dl;
+}
+
+static int zgodny(struct c1_magazyn *mg, int id, int w, uint32_t maks)
+{
+    char n[16];
+    uint32_t dl, ile;
+    int r;
+    snprintf(n, sizeof n, "o%d", id);
+    r = c1_mag_czytaj(mg, 7, n, wynik, sizeof wynik, &dl);
+    if (w < 0)
+        return r == C1_MAG_BRAK;
+    ile = tresc(id, w, maks);
+    return r == C1_MAG_OK && dl == ile && memcmp(wynik, dane, dl) == 0;
+}
+
+/* Operation j: a new version of object (j·7919 mod 40), or every 9th — its deletion. */
+static int operacja(struct c1_magazyn *mg, int j, uint32_t maks, int *id)
+{
+    char n[16];
+    *id = (j * 7919) % OBIEKTY;
+    snprintf(n, sizeof n, "o%d", *id);
+    if (j % 9 == 0)
+        return wersja[*id] < 0 ? C1_MAG_OK : c1_mag_usun(mg, 7, n);
+    return c1_mag_zapisz(mg, 7, n, dane, tresc(*id, j, maks));
+}
+
+static void model_po(int j, int id, int r)
+{
+    if (r == C1_MAG_OK)
+        wersja[id] = j % 9 == 0 ? -1 : j;
+}
+
+static int wszystko_zgodne(struct c1_magazyn *mg, uint32_t maks, int poza, int w_poza)
+{
+    int zle = 0;
+    for (int i = 0; i < OBIEKTY; i++)
+        if (i != poza)
+            zle += !zgodny(mg, i, wersja[i], maks);
+        else
+            zle += !zgodny(mg, i, wersja[i], maks) && !zgodny(mg, i, w_poza, maks);
+    return zle == 0;
+}
+
+/* ---- the basics ---- */
+
+static void test_podstawy(struct c1_mag_dysk *d)
+{
+    char t[64];
+    uint32_t dl;
+    int h;
+    dysk(d, 4096); /* 16 MiB: 7 segments for 2 pieces of 1 MiB (514 blocks), 2 kept free */
+    EXPECT(c1_mag_utworz(&m, d, NULL, 64) == C1_MAG_OK);
+    EXPECT(m.format == 2 && m.odcinek == 514 && m.n_odcinkow == 7 && m.rezerwa == 2);
+    EXPECT(c1_mag_pojemnosc(&m) == 5ull * 514 * C1_MAG_BLOK && c1_mag_wolne(&m) == c1_mag_pojemnosc(&m));
+    EXPECT(c1_mag_sprawdz(d, &h) == C1_MAG_JEST && h == 0);
+    EXPECT(c1_mag_zapisz(&m, 6, "ustawienia", "motyw=1", 7) == C1_MAG_OK);
+    EXPECT(c1_mag_zapisz(&m, 5, "notatka", "TAJNE-NOTATKI pierwsza", 22) == C1_MAG_OK);
+    EXPECT(c1_mag_zapisz(&m, 5, "notatka", "TAJNE-NOTATKI druga", 19) == C1_MAG_OK);
+    EXPECT(c1_mag_zapisz(&m, 5, "pusty", "", 0) == C1_MAG_OK);
+    EXPECT(c1_mag_czytaj(&m, 6, "notatka", t, sizeof t, &dl) == C1_MAG_BRAK); /* another owner */
+    c1_mag_zamknij(&m);
+    EXPECT(c1_mag_otworz(&m, d, NULL) == C1_MAG_OK && m.format == 2 && m.n_wpisow == 3);
+    EXPECT(c1_mag_czytaj(&m, 5, "notatka", t, sizeof t, &dl) == C1_MAG_OK && dl == 19 && !memcmp(t, "TAJNE-NOTATKI druga", 19));
+    EXPECT(c1_mag_czytaj(&m, 5, "pusty", t, sizeof t, &dl) == C1_MAG_OK && dl == 0);
+    EXPECT(c1_mag_czytaj(&m, 5, "notatka", t, 5, &dl) == C1_MAG_ZA_DUZY);
+    EXPECT(!zawiera(ram, 4096 * C1_MAG_BLOK, "TAJNE-NOTATKI") && !zawiera(ram, 4096 * C1_MAG_BLOK, "motyw=1") &&
+           !zawiera(ram, 4096 * C1_MAG_BLOK, "ustawienia"));
+    EXPECT(c1_mag_usun(&m, 6, "ustawienia") == C1_MAG_OK && c1_mag_usun(&m, 6, "ustawienia") == C1_MAG_BRAK);
+    EXPECT(c1_mag_zapisz(&m, 1, "duzy", dane, C1_MAG_MAKS_DANYCH + 1) == C1_MAG_ZA_DUZY);
+    EXPECT(c1_mag_zapisz(&m, 1, "0123456789012345678901234567890123", "x", 1) == C1_MAG_ARG);
+    c1_mag_zamknij(&m);
+    EXPECT(c1_mag_otworz(&m, d, NULL) == C1_MAG_OK && m.n_wpisow == 2);
+    EXPECT(c1_mag_czytaj(&m, 6, "ustawienia", t, sizeof t, &dl) == C1_MAG_BRAK);
+    EXPECT(c1_mag_otworz(&m, d, "haslo") == C1_MAG_HASLO);
+    c1_mag_zamknij(&m);
+
+    /* a password */
+    dysk(d, 1024);
+    EXPECT(c1_mag_utworz(&m, d, "Kocham-C1", 64) == C1_MAG_OK);
+    EXPECT(c1_mag_zapisz(&m, 5, "notatka", "z haslem", 8) == C1_MAG_OK);
+    c1_mag_zamknij(&m);
+    EXPECT(c1_mag_sprawdz(d, &h) == C1_MAG_JEST && h == 1);
+    EXPECT(c1_mag_otworz(&m, d, NULL) == C1_MAG_HASLO && c1_mag_otworz(&m, d, "kocham-c1") == C1_MAG_HASLO);
+    EXPECT(c1_mag_otworz(&m, d, "Kocham-C1") == C1_MAG_OK && c1_mag_sprawdz_haslo(&m, "Kocham-C1") == C1_MAG_OK &&
+           c1_mag_sprawdz_haslo(&m, "kocham-c1") == C1_MAG_HASLO && c1_mag_zmien_haslo(&m, "Nowe") == C1_MAG_OK);
+    c1_mag_zamknij(&m);
+    EXPECT(c1_mag_otworz(&m, d, "Nowe") == C1_MAG_OK && c1_mag_czytaj(&m, 5, "notatka", t, sizeof t, &dl) == C1_MAG_OK);
+
+    /* 0.31.0 (ADR 0121): the key of an open vault goes for the time of sleep: nothing is read or written without it, a wrong
+     * password does not bring it back, the right one does — and everything goes on */
+    {
+        uint8_t klucz[32], zero[32] = { 0 };
+        uint64_t generacja = m.generacja;
+        memcpy(klucz, m.klucz, sizeof klucz);
+        EXPECT(c1_mag_przywroc_klucz(&m, "Nowe") == C1_MAG_ARG); /* it is there */
+        c1_mag_paczka(&m);
+        EXPECT(c1_mag_zapomnij_klucz(&m) == C1_MAG_ARG && c1_mag_paczka_koniec(&m) == C1_MAG_OK); /* writes under way */
+        EXPECT(c1_mag_zapomnij_klucz(&m) == C1_MAG_OK && memcmp(m.klucz, zero, 32) == 0);
+        EXPECT(!zawiera((const uint8_t *)&m, sizeof m, "z haslem") && !zawiera(mag_bufor, sizeof mag_bufor, "z haslem"));
+        EXPECT(c1_mag_czytaj(&m, 5, "notatka", t, sizeof t, &dl) == C1_MAG_HASLO &&
+               c1_mag_zapisz(&m, 5, "notatka", "x", 1) == C1_MAG_HASLO && c1_mag_usun(&m, 5, "notatka") == C1_MAG_HASLO &&
+               c1_mag_kompaktuj_krok(&m, 100) == C1_MAG_HASLO && c1_mag_zmien_haslo(&m, "Inne") == C1_MAG_HASLO &&
+               c1_mag_sprawdz_haslo(&m, "Nowe") == C1_MAG_HASLO && c1_mag_powieksz(&m, d->bajty + (4u << 20)) == C1_MAG_HASLO);
+        EXPECT(m.generacja == generacja); /* and nothing went to the disk */
+        d->bajty -= 4u << 20;
+        EXPECT(c1_mag_przywroc_klucz(&m, "nowe") == C1_MAG_HASLO && c1_mag_przywroc_klucz(&m, NULL) == C1_MAG_HASLO &&
+               memcmp(m.klucz, zero, 32) == 0 && c1_mag_czytaj(&m, 5, "notatka", t, sizeof t, &dl) == C1_MAG_HASLO);
+        EXPECT(c1_mag_przywroc_klucz(&m, "Nowe") == C1_MAG_OK && memcmp(m.klucz, klucz, 32) == 0);
+        EXPECT(c1_mag_czytaj(&m, 5, "notatka", t, sizeof t, &dl) == C1_MAG_OK && dl == 8 && !memcmp(t, "z haslem", 8) &&
+               c1_mag_zapisz(&m, 5, "notatka", "po snie", 7) == C1_MAG_OK);
+        c1_mag_zamknij(&m);
+        EXPECT(c1_mag_otworz(&m, d, "Nowe") == C1_MAG_OK && c1_mag_czytaj(&m, 5, "notatka", t, sizeof t, &dl) == C1_MAG_OK && dl == 7);
+        c1_mag_zamknij(&m);
+        dysk(d, 1024); /* without a password there is nothing to take the key from: it stays */
+        EXPECT(c1_mag_utworz(&m, d, NULL, 64) == C1_MAG_OK && c1_mag_zapomnij_klucz(&m) == C1_MAG_ARG &&
+               c1_mag_zapisz(&m, 5, "a", "b", 1) == C1_MAG_OK);
+    }
+
+    /* too small for segments: nothing written */
+    dysk(d, 200);
+    EXPECT(c1_mag_utworz(&m, d, NULL, 64) == C1_MAG_ARG && c1_mag_sprawdz(d, &h) == C1_MAG_PUSTY);
+    dysk(d, 32);
+    EXPECT(c1_mag_sprawdz(d, &h) == C1_MAG_ARG); /* smaller than the smallest vault */
+    dysk(d, 512), ram[300000] = 1; /* foreign data (a byte in the first MiB): never formatted, never touched */
+    EXPECT(c1_mag_sprawdz(d, &h) == C1_MAG_OBCY && c1_mag_utworz(&m, d, NULL, 64) == C1_MAG_OBCY && ram[300000] == 1);
+    /* 0.10.0: a vault of format 1 (0.5.6–0.8.1; "K1SKARB1", version 1) is recognised, neither opened nor formatted */
+    dysk(d, 512);
+    for (int k = 0; k < 2; k++)
+        memcpy(ram + k * C1_MAG_BLOK, "K1SKARB1\1\0\0\0", 12);
+    EXPECT(c1_mag_sprawdz(d, &h) == C1_MAG_STARY && c1_mag_utworz(&m, d, NULL, 64) == C1_MAG_OBCY);
+    EXPECT(c1_mag_otworz(&m, d, NULL) == C1_MAG_USZKODZONY && ram[8] == 1);
+}
+
+/* ---- opening reads the spis and the tail, not the data (L25) ---- */
+static void test_otwarcie(struct c1_mag_dysk *d)
+{
+    char n[16];
+    int i, r = C1_MAG_OK, zle = 0;
+    uint32_t dl;
+    dysk(d, 2 + 64 * 1024); /* 256 MiB: 31 segments for 8 pieces of 1 MiB */
+    EXPECT(c1_mag_utworz(&m, d, NULL, 64) == C1_MAG_OK && m.odcinek == 8 * 257 && m.n_odcinkow == 31);
+    for (i = 0; i < 150 && r == C1_MAG_OK; i++) { /* 150 MiB in pieces of 1 MiB, and small objects */
+        snprintf(n, sizeof n, "k%d", i);
+        memset(dane, i, C1_MAG_MAKS_DANYCH);
+        r = c1_mag_zapisz(&m, 9, n, dane, C1_MAG_MAKS_DANYCH);
+        snprintf(n, sizeof n, "m%d", i);
+        if (r == C1_MAG_OK)
+            r = c1_mag_zapisz(&m, 9, n, &i, sizeof i);
+    }
+    EXPECT(r == C1_MAG_OK && m.spis_bloki > 0); /* a spis was written on the way */
+    c1_mag_zamknij(&m);
+    odczytow = 0;
+    EXPECT(c1_mag_otworz(&m, d, NULL) == C1_MAG_OK && m.n_wpisow == 300);
+    printf("test_odcinki: otwarcie 150 MiB danych — odczytano %llu bloków (%llu KiB)\n", (unsigned long long)odczytow,
+           (unsigned long long)odczytow * 4);
+    EXPECT(odczytow < 64 * 1024 / 16); /* under a sixteenth of the data */
+    for (i = 0; i < 150; i += 7) {
+        int v = -1;
+        snprintf(n, sizeof n, "k%d", i);
+        zle += c1_mag_czytaj(&m, 9, n, wynik, sizeof wynik, &dl) != C1_MAG_OK || dl != C1_MAG_MAKS_DANYCH ||
+               wynik[0] != (uint8_t)i || wynik[dl - 1] != (uint8_t)i;
+        snprintf(n, sizeof n, "m%d", i);
+        zle += c1_mag_czytaj(&m, 9, n, &v, sizeof v, &dl) != C1_MAG_OK || v != i;
+    }
+    EXPECT(zle == 0);
+    c1_mag_zamknij(&m);
+}
+
+/* ---- changed bytes, swapped records, a header with a valid MAC that lies ---- */
+static uint64_t blok_obiektu(const char *nazwa)
+{
+    for (int i = 0; i < m.n_wpisow; i++)
+        if (strcmp(m.wpisy[i].nazwa, nazwa) == 0)
+            return m.wpisy[i].blok;
+    return 0;
+}
+
+static void test_zmiany(struct c1_mag_dysk *d)
+{
+    uint64_t a, b, spis;
+    uint8_t kopia;
+    uint32_t dl;
+    static uint8_t blok_a[C1_MAG_BLOK], blok_b[C1_MAG_BLOK];
+    dysk(d, 4096);
+    EXPECT(c1_mag_utworz(&m, d, NULL, 64) == C1_MAG_OK);
+    memset(dane, 0x5a, 20000);
+    EXPECT(c1_mag_zapisz(&m, 3, "duzy", dane, 20000) == C1_MAG_OK);
+    EXPECT(c1_mag_zapisz(&m, 3, "a", "AAAA", 4) == C1_MAG_OK && c1_mag_zapisz(&m, 3, "b", "BBBB", 4) == C1_MAG_OK);
+    /* objects of 100 KB until a head comes with a new spis */
+    for (int i = 0; i < 100 && (m.spis_bloki == 0 || m.ogon[0].odcinek == 0); i++) {
+        char n[16];
+        snprintf(n, sizeof n, "p%d", i);
+        EXPECT(c1_mag_zapisz(&m, 3, n, dane, 100000) == C1_MAG_OK);
+    }
+    EXPECT(m.spis_bloki > 0 && m.ogon[0].odcinek != 0);
+    spis = 2 + (uint64_t)m.ogon[0].odcinek * m.odcinek;
+    EXPECT(c1_mag_zapisz(&m, 3, "c", "CCCC", 4) == C1_MAG_OK && c1_mag_zapisz(&m, 3, "d", "DDDD", 4) == C1_MAG_OK);
+    a = blok_obiektu("c");
+    b = blok_obiektu("d");
+    c1_mag_zamknij(&m);
+    /* a byte of the spis → refused */
+    ram[spis * C1_MAG_BLOK + 300] ^= 1;
+    EXPECT(c1_mag_otworz(&m, d, NULL) == C1_MAG_USZKODZONY);
+    ram[spis * C1_MAG_BLOK + 300] ^= 1;
+    /* a byte of a record's meta in the tail → refused */
+    ram[a * C1_MAG_BLOK + 60] ^= 1;
+    EXPECT(c1_mag_otworz(&m, d, NULL) == C1_MAG_USZKODZONY);
+    ram[a * C1_MAG_BLOK + 60] ^= 1;
+    /* two records of the tail swapped → refused */
+    memcpy(blok_a, ram + a * C1_MAG_BLOK, C1_MAG_BLOK);
+    memcpy(blok_b, ram + b * C1_MAG_BLOK, C1_MAG_BLOK);
+    memcpy(ram + a * C1_MAG_BLOK, blok_b, C1_MAG_BLOK);
+    memcpy(ram + b * C1_MAG_BLOK, blok_a, C1_MAG_BLOK);
+    EXPECT(c1_mag_otworz(&m, d, NULL) == C1_MAG_USZKODZONY);
+    memcpy(ram + a * C1_MAG_BLOK, blok_a, C1_MAG_BLOK);
+    memcpy(ram + b * C1_MAG_BLOK, blok_b, C1_MAG_BLOK);
+    /* a byte of an object's data (in the spis, not read at open) → that object refused when read, the others fine */
+    EXPECT(c1_mag_otworz(&m, d, NULL) == C1_MAG_OK);
+    a = blok_obiektu("duzy");
+    c1_mag_zamknij(&m);
+    kopia = ram[(a + 3) * C1_MAG_BLOK + 10];
+    ram[(a + 3) * C1_MAG_BLOK + 10] ^= 0x40;
+    EXPECT(c1_mag_otworz(&m, d, NULL) == C1_MAG_OK);
+    EXPECT(c1_mag_czytaj(&m, 3, "duzy", wynik, sizeof wynik, &dl) == C1_MAG_USZKODZONY);
+    EXPECT(c1_mag_czytaj(&m, 3, "a", wynik, sizeof wynik, &dl) == C1_MAG_OK && !memcmp(wynik, "AAAA", 4));
+    c1_mag_zamknij(&m);
+    ram[(a + 3) * C1_MAG_BLOK + 10] = kopia;
+    /* headers with a valid MAC (an attacker without a password knows the key) that do not match the disk */
+    for (int w = 0; w < 4; w++) {
+        static uint8_t naglowki[2 * C1_MAG_BLOK];
+        EXPECT(c1_mag_otworz(&m, d, NULL) == C1_MAG_OK);
+        memcpy(naglowki, ram, sizeof naglowki);
+        if (w == 0)
+            m.spis_wpisow++;
+        else if (w == 1)
+            m.ogon[m.n_ogona - 1].koniec++; /* the tail goes past its last record */
+        else if (w == 2)
+            m.spis_bloki--; /* the spis ends inside a piece */
+        else
+            m.ogon[0].gen++; /* another generation of the spis's segment */
+        EXPECT(c1_mag_zmien_haslo(&m, NULL) == C1_MAG_OK); /* both headers, valid MAC */
+        c1_mag_zamknij(&m);
+        EXPECT(c1_mag_otworz(&m, d, NULL) == C1_MAG_USZKODZONY);
+        memcpy(ram, naglowki, sizeof naglowki);
+    }
+    EXPECT(c1_mag_otworz(&m, d, NULL) == C1_MAG_OK && c1_mag_czytaj(&m, 3, "d", wynik, 4, &dl) == C1_MAG_OK);
+    c1_mag_zamknij(&m);
+}
+
+/* ---- an old segment put back after it was used again: its records never count ---- */
+static void test_stary_odcinek(struct c1_mag_dysk *d)
+{
+    static uint64_t gen[64];
+    static uint8_t *migawka;
+    size_t bajty = 1024 * C1_MAG_BLOK;
+    uint32_t x, zle = 0, ok = 0;
+    int j, id, r;
+    dysk(d, 1024); /* 4 MiB: 7 segments of 512 KiB */
+    EXPECT(c1_mag_utworz(&m, d, NULL, 64) == C1_MAG_OK);
+    for (j = 0; j < OBIEKTY; j++)
+        wersja[j] = -1;
+    for (j = 1; j < 200; j++) {
+        r = operacja(&m, j, 20000, &id);
+        model_po(j, id, r);
+    }
+    free(migawka);
+    migawka = malloc(bajty);
+    memcpy(migawka, ram, bajty);
+    memcpy(gen, m.gen_odc, sizeof gen);
+    for (; j < 1500; j++) {
+        r = operacja(&m, j, 20000, &id);
+        model_po(j, id, r);
+    }
+    /* every segment in use now that held other records before gets its old blocks back */
+    for (x = 0; x < m.n_odcinkow; x++)
+        if (gen[x] != 0 && gen[x] != m.gen_odc[x] && (m.zywe_odc[x] > 0 || m.w_ogonie[x])) {
+            c1_mag_zamknij(&m);
+            memcpy(ram + (2 + (size_t)x * m.odcinek) * C1_MAG_BLOK, migawka + (2 + (size_t)x * m.odcinek) * C1_MAG_BLOK,
+                   (size_t)m.odcinek * C1_MAG_BLOK);
+            r = c1_mag_otworz(&m, d, NULL);
+            if (r == C1_MAG_OK) {
+                for (int i = 0; i < OBIEKTY; i++) { /* the old content never comes back: now, or refused */
+                    char n[16];
+                    uint32_t dl;
+                    snprintf(n, sizeof n, "o%d", i);
+                    int rr = c1_mag_czytaj(&m, 7, n, wynik, sizeof wynik, &dl);
+                    zle += !zgodny(&m, i, wersja[i], 20000) && rr != C1_MAG_USZKODZONY;
+                }
+            } else {
+                zle += r != C1_MAG_USZKODZONY;
+            }
+            ok++;
+            break;
+        }
+    EXPECT(ok == 1 && zle == 0);
+    c1_mag_zamknij(&m);
+}
+
+/* ---- a power cut after every write ---- */
+
+/* Runs operations from 1 on a copy of the empty vault until one fails with a write error; checks what opens. */
+static int przebieg(struct c1_mag_dysk *d, const uint8_t *pusty, size_t bajty, int k, int naglowki, int ile)
+{
+    int j, id = -1, r = C1_MAG_OK, poprzednia = -1;
+    memcpy(ram, pusty, bajty);
+    for (j = 0; j < OBIEKTY; j++)
+        wersja[j] = -1;
+    if (c1_mag_otworz(&m, d, NULL) != C1_MAG_OK)
+        return -1;
+    awaria_po = k;
+    tylko_naglowki_padaja = naglowki;
+    for (j = 1; j <= ile; j++) {
+        r = operacja(&m, j, 6000, &id);
+        if (r == C1_MAG_IO) {
+            poprzednia = j % 9 == 0 ? -1 : j; /* the version the cut write was making */
+            break;
+        }
+        if (r != C1_MAG_OK && r != C1_MAG_PELNY)
+            return -1;
+        model_po(j, id, r);
+    }
+    awaria_po = -1;
+    tylko_naglowki_padaja = 0;
+    c1_mag_zamknij(&m);
+    if (c1_mag_otworz(&m, d, NULL) != C1_MAG_OK || !wszystko_zgodne(&m, 6000, r == C1_MAG_IO ? id : -1, poprzednia))
+        return -1;
+    /* and it goes on: the next operations, another restart */
+    if (r == C1_MAG_IO && zgodny(&m, id, poprzednia, 6000))
+        wersja[id] = poprzednia;
+    for (int i = 0; i < 30; i++) {
+        int jj = ile + 1 + i, iid, rr = operacja(&m, jj, 6000, &iid);
+        if (rr != C1_MAG_OK && rr != C1_MAG_PELNY)
+            return -1;
+        model_po(jj, iid, rr);
+    }
+    c1_mag_zamknij(&m);
+    if (c1_mag_otworz(&m, d, NULL) != C1_MAG_OK || !wszystko_zgodne(&m, 6000, -1, 0))
+        return -1;
+    c1_mag_zamknij(&m);
+    return r == C1_MAG_IO;
+}
+
+static void test_przerwy_pradu(struct c1_mag_dysk *d)
+{
+    static uint8_t *pusty;
+    size_t bajty = 260 * C1_MAG_BLOK; /* 4 segments of 64 blocks: 2 for data, 2 kept free */
+    int naglowki, k, w, zle = 0, ile = 160, przerwy = 0;
+    uint64_t z0;
+    dysk(d, 260);
+    EXPECT(c1_mag_utworz(&m, d, NULL, 64) == C1_MAG_OK && m.n_odcinkow == 4 && m.odcinek == 64);
+    c1_mag_zamknij(&m);
+    free(pusty);
+    pusty = malloc(bajty);
+    memcpy(pusty, ram, bajty);
+    /* how many writes the whole run takes */
+    z0 = zapisow;
+    EXPECT(przebieg(d, pusty, bajty, -1, 0, ile) == 0);
+    printf("test_odcinki: przerwy prądu — %llu zapisów w przebiegu (z kompaktowaniem i spisami)\n",
+           (unsigned long long)(zapisow - z0));
+    for (naglowki = 0; naglowki <= 1; naglowki++)
+        for (k = 0;; k += k < 120 ? 1 : 7) { /* every write, later every seventh; until a run has no cut */
+            w = przebieg(d, pusty, bajty, k, naglowki, ile);
+            if (w < 0)
+                fprintf(stderr, "test_odcinki: przerwa po %d zapisach (nagłówki %d): błąd\n", k, naglowki);
+            zle += w < 0;
+            if (w != 1)
+                break;
+            przerwy++;
+        }
+    printf("test_odcinki: przerwy prądu — %d przerw, każda: magazyn otwarty, dane jak przed albo po zapisie\n",
+           przerwy);
+    EXPECT(zle == 0 && przerwy > 250);
+}
+
+/* ---- writes committed together (0.26.0, ADR 0097 pkt 8) ---- */
+
+#define PACZKI_OPERACJE 160
+#define PACZKI_BLOKI 260 /* 4 segments of 64 blocks: many new heads and compactions in the middle of a batch */
+
+static uint8_t trwale[PACZKI_BLOKI * C1_MAG_BLOK]; /* what a power cut leaves for sure: the disk at the last sync */
+static uint8_t niepewny[PACZKI_BLOKI];             /* blocks written after it: there or not */
+static unsigned long synchronizacje;
+static int historia[PACZKI_OPERACJE + 1][OBIEKTY]; /* the versions after every operation */
+
+static int paczki_zapisz(struct c1_mag_dysk *d, uint64_t blok, const void *buf, uint32_t bloki)
+{
+    if (ram_zapisz(d, blok, buf, bloki) != 0)
+        return -1;
+    memset(niepewny + blok, 1, bloki);
+    return 0;
+}
+
+static int paczki_sync(struct c1_mag_dysk *d)
+{
+    (void)d;
+    synchronizacje++;
+    for (size_t b = 0; b < PACZKI_BLOKI; b++)
+        if (niepewny[b])
+            memcpy(trwale + b * C1_MAG_BLOK, ram + b * C1_MAG_BLOK, C1_MAG_BLOK), niepewny[b] = 0;
+    return 0;
+}
+
+/* The state that opens is the one after operation `p`. */
+static int stan_po(int p)
+{
+    memcpy(wersja, historia[p], sizeof wersja);
+    return wszystko_zgodne(&m, 6000, -1, 0);
+}
+
+/* Batches of 1..7 operations until write `k` fails, then the cut; 1: cut, 0: the run ended without one, -1: wrong. */
+static int przebieg_paczek(struct c1_mag_dysk *d, const uint8_t *pusty, int k, unsigned ziarno)
+{
+    int j = 0, pewne = 0, io = 0, znaleziony = 0;
+    memcpy(ram, pusty, sizeof trwale);
+    memcpy(trwale, pusty, sizeof trwale);
+    memset(niepewny, 0, sizeof niepewny);
+    memset(wersja, 0xff, sizeof wersja);
+    memcpy(historia[0], wersja, sizeof wersja);
+    if (c1_mag_otworz(&m, d, NULL) != C1_MAG_OK)
+        return -1;
+    awaria_po = k;
+    while (j < PACZKI_OPERACJE && !io) {
+        int n = 1 + rand_r(&ziarno) % 7, r;
+        c1_mag_paczka(&m);
+        while (n-- > 0 && j < PACZKI_OPERACJE && !io) {
+            int id;
+            j++;
+            r = operacja(&m, j, 6000, &id);
+            if (r != C1_MAG_OK && r != C1_MAG_PELNY && r != C1_MAG_IO)
+                return -1;
+            io = r == C1_MAG_IO;
+            model_po(j, id, io ? C1_MAG_OK : r);
+            memcpy(historia[j], wersja, sizeof wersja);
+            if (!io && !zgodny(&m, id, wersja[id], 6000)) /* read back before the commit */
+                return -1;
+        }
+        if (c1_mag_paczka_koniec(&m) != C1_MAG_OK)
+            io = 1;
+        else if (!io)
+            pewne = j; /* skarbiec said "saved" */
+    }
+    awaria_po = -1;
+    c1_mag_zamknij(&m);
+    for (size_t b = 0; b < PACZKI_BLOKI; b++) /* any part of what was written after the last sync is gone */
+        if (niepewny[b] && rand_r(&ziarno) % 2)
+            memcpy(ram + b * C1_MAG_BLOK, trwale + b * C1_MAG_BLOK, C1_MAG_BLOK);
+    if (c1_mag_otworz(&m, d, NULL) != C1_MAG_OK)
+        return -1;
+    for (int p = pewne; p <= j && !znaleziony; p++) /* a beginning of the operations, nothing "saved" missing */
+        znaleziony = stan_po(p);
+    c1_mag_zamknij(&m);
+    return znaleziony ? io : -1;
+}
+
+static void test_paczki(struct c1_mag_dysk *d)
+{
+    static uint8_t pusty[PACZKI_BLOKI * C1_MAG_BLOK];
+    unsigned long pojedynczo;
+    int zle = 0, przerwy = 0, w = 1;
+    dysk(d, PACZKI_BLOKI);
+    d->zapisz = paczki_zapisz;
+    d->synchronizuj = paczki_sync;
+    EXPECT(c1_mag_utworz(&m, d, NULL, 64) == C1_MAG_OK);
+    c1_mag_zamknij(&m);
+    memcpy(pusty, ram, sizeof pusty);
+    EXPECT(przebieg_paczek(d, pusty, -1, 1) == 0);
+    for (int k = 0; w == 1; k++)
+        for (unsigned z = 0; z < 3; z++) { /* the same cut with other blocks lost */
+            w = przebieg_paczek(d, pusty, k, 1000u * z + (unsigned)k);
+            if (w < 0)
+                fprintf(stderr, "test_odcinki: paczki, przerwa po %d zapisach (%u): błąd\n", k, z);
+            zle += w < 0;
+            przerwy += w == 1;
+            w = w < 0 ? 1 : w;
+        }
+    printf("test_odcinki: paczki zapisów — %d przerw prądu, każda: stan po którejś operacji, nic potwierdzonego nie zginęło\n",
+           przerwy);
+    EXPECT(zle == 0 && przerwy > 500);
+    /* one commit for a batch: 16 writes, two syncs (the records, the header) instead of 32 */
+    dysk(d, 4096);
+    d->synchronizuj = paczki_sync;
+    EXPECT(c1_mag_utworz(&m, d, NULL, 64) == C1_MAG_OK);
+    synchronizacje = 0;
+    for (int i = 0; i < 16; i++)
+        EXPECT(c1_mag_zapisz(&m, 7, "o1", dane, 4000) == C1_MAG_OK);
+    pojedynczo = synchronizacje;
+    synchronizacje = 0;
+    c1_mag_paczka(&m);
+    for (int i = 0; i < 16; i++)
+        EXPECT(c1_mag_zapisz(&m, 7, "o1", dane, 4000) == C1_MAG_OK);
+    EXPECT(synchronizacje == 0 && c1_mag_paczka_koniec(&m) == C1_MAG_OK && synchronizacje * 16 == pojedynczo);
+    EXPECT(c1_mag_paczka_koniec(&m) == C1_MAG_OK && synchronizacje * 16 == pojedynczo); /* nothing new: no commit */
+    c1_mag_zamknij(&m);
+}
+
+int main(void)
+{
+    struct c1_mag_dysk d;
+    test_podstawy(&d);
+    test_otwarcie(&d);
+    test_zmiany(&d);
+    test_stary_odcinek(&d);
+    test_przerwy_pradu(&d);
+    test_paczki(&d);
+    free(ram);
+    return C1_TEST_KONIEC("test_odcinki");
+}

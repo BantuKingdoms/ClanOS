@@ -1,0 +1,430 @@
+/* C1 — host test of the service protocol: the zones' sessions and the disks of the zones (0.10.0 step 5;
+ * src/wspolne/c1_kom_strefa.c, c1_kom_skarb.c). Part of test_komunikat (test_komunikat.h). */
+#define C1_TEST_CZESC
+#include "test_komunikat.h"
+
+/* A name in a..e (20 bytes, zero padded). */
+static struct c1_komunikat nazwa(uint32_t nr, const char *n, size_t dl)
+{
+    char t[C1_STREFA_NAZWA_MAKS] = { 0 };
+    int32_t p[5];
+    memcpy(t, n, dl);
+    memcpy(p, t, sizeof p);
+    return K(C1_KOM_STREFA_NAZWA, nr, p[0], p[1], p[2], p[3], p[4]);
+}
+
+static void nazwy(void)
+{
+    static const struct {
+        const char *n;
+        size_t dl;
+        int dobra;
+    } t[] = {
+        { "Ogólna", 7, 1 }, { "Bank", 4, 1 }, { "Służbowa 2", 12, 1 }, { "12345678901234567890", 20, 1 },
+        { "", 0, 0 },                             /* empty */
+        { " Bank", 5, 0 }, { "Bank ", 5, 0 },     /* a space at either end */
+        { "Ba\nnk", 5, 0 }, { "Ba\x7fnk", 5, 0 }, /* control characters */
+        { "\xc2\x85x", 3, 0 },                    /* C1 control U+0085 */
+        { "a\xe2\x80\x8b" "b", 5, 0 },            /* U+200B, invisible */
+        { "a\xe2\x80\xae" "b", 5, 0 },            /* U+202E, turns the direction */
+        { "\xef\xbb\xbfx", 4, 0 },                /* U+FEFF */
+        { "\xc3", 1, 0 }, { "\xc0\xaf", 2, 0 },   /* cut, overlong */
+        { "\xed\xa0\x80", 3, 0 },                 /* a surrogate */
+        { "\xf4\x90\x80\x80", 4, 0 },             /* past U+10FFFF */
+        { "\xee\x80\x80", 3, 0 },                 /* private use */
+    };
+    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) {
+        struct c1_komunikat k = nazwa(1, t[i].n, t[i].dl);
+        char b[C1_STREFA_NAZWA_MAKS] = { 0 };
+        memcpy(b, t[i].n, t[i].dl);
+        EXPECT(c1_strefa_nazwa_dobra(b) == t[i].dobra);
+        EXPECT(t[i].dobra ? ok(k, C1_KIER_DO_NADZORCY) : zle(k, C1_KIER_DO_NADZORCY));
+    }
+    {
+        char b[C1_STREFA_NAZWA_MAKS] = "Bank"; /* bytes after the zero must be zero too */
+        b[10] = 'x';
+        EXPECT(!c1_strefa_nazwa_dobra(b));
+    }
+    EXPECT(ok(nazwa(C1_STREFY_MAKS, "Bank", 4), C1_KIER_OD_NADZORCY) && ok(nazwa(2, "Bank", 4), C1_KIER_STEROWANIE));
+    EXPECT(zle(nazwa(0, "Bank", 4), C1_KIER_OD_NADZORCY) && zle(nazwa(C1_STREFY_MAKS + 1, "Bank", 4), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(nazwa(2, "Bank", 4), C1_KIER_DO_SKARBCA) && zle(nazwa(2, "Bank", 4), C1_KIER_DO_EKRANU));
+}
+
+void strefy(void)
+{
+    const int32_t wszystkie = (1 << C1_STREFY_MAKS) - 1;
+    nazwy();
+    /* 0.14.0 step 1b: URUCHOM_STREFE c — an image of the Sklep installed or deleted (the test program; mode 0 only) */
+    EXPECT(ok(K(C1_KOM_URUCHOM_STREFE, 0, C1_STREFA_PROBNA, C1_STREFA_TRYB_SKLEP, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(ok(K(C1_KOM_URUCHOM_STREFE, 0, C1_STREFA_APLIKACJA_PROBNA, 0, C1_STREFA_INSTALUJ, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(ok(K(C1_KOM_URUCHOM_STREFE, 0, C1_STREFA_APLIKACJA_PROBNA, 0, C1_STREFA_USUN, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_URUCHOM_STREFE, 0, C1_STREFA_APLIKACJA_PROBNA, 0, 3, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_URUCHOM_STREFE, 0, C1_STREFA_APLIKACJA_PROBNA, 1, C1_STREFA_INSTALUJ, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_URUCHOM_STREFE, 0, C1_STREFA_OGOLNA, 0, C1_STREFA_INSTALUJ, 0, 0), C1_KIER_DO_NADZORCY)); /* release */
+    /* 0.14.0 step 2a: d=1 — USUN with the application's data (D3); never with INSTALUJ, never 2 */
+    EXPECT(ok(K(C1_KOM_URUCHOM_STREFE, 0, C1_STREFA_APLIKACJA_PROBNA, 0, C1_STREFA_USUN, 1, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_URUCHOM_STREFE, 0, C1_STREFA_APLIKACJA_PROBNA, 0, C1_STREFA_INSTALUJ, 1, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_URUCHOM_STREFE, 0, C1_STREFA_APLIKACJA_PROBNA, 0, C1_STREFA_USUN, 2, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_URUCHOM_STREFE, 0, C1_STREFA_APLIKACJA_PROBNA, 0, C1_STREFA_USUN, 1, 1), C1_KIER_DO_NADZORCY));
+    /* 0.14.0 step 2a: SKLEP_STAN, SKLEP_KATALOG — the first types past 255 (version 2 of the message) */
+    EXPECT(ok(K(C1_KOM_SKLEP_STAN, 0, C1_STREFA_APLIKACJA_PROBNA, C1_SKLEP_POBIERA, 4, 100, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(ok(K(C1_KOM_SKLEP_STAN, 0, C1_STREFA_APLIKACJA_PROBNA, C1_SKLEP_DO_INSTALACJI, 4, 0, C1_SKLEP_BL_OBRAZ),
+              C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_SKLEP_STAN, 0, C1_STREFA_APLIKACJA_PROBNA, C1_SKLEP_POBIERA, 4, 101, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_SKLEP_STAN, 0, C1_STREFA_APLIKACJA_PROBNA, 1, 4, 0, 0), C1_KIER_OD_NADZORCY)); /* 0.14.6: no waiting */
+    EXPECT(zle(K(C1_KOM_SKLEP_STAN, 0, C1_STREFA_APLIKACJA_PROBNA, C1_SKLEP_DO_INSTALACJI, 4, 20, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_SKLEP_STAN, 0, C1_STREFA_APLIKACJA_PROBNA, C1_SKLEP_ZAINSTALOWANA, 4, 1, 0),
+               C1_KIER_OD_NADZORCY)); /* d only while downloading */
+    EXPECT(zle(K(C1_KOM_SKLEP_STAN, 0, C1_STREFA_OGOLNA, C1_SKLEP_ZAINSTALOWANA, 4, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_SKLEP_STAN, 0, C1_STREFA_APLIKACJA_PROBNA, C1_SKLEP_STAN_MAKS + 1, 0, 0, 0),
+               C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_SKLEP_STAN, 0, C1_STREFA_APLIKACJA_PROBNA, 0, 1025, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_SKLEP_STAN, 0, C1_STREFA_APLIKACJA_PROBNA, 0, 0, 0, C1_SKLEP_BL_MAKS + 1),
+               C1_KIER_OD_NADZORCY));
+    /* 0.25.0 (ADR 0094): SKLEP_WERSJA — an application's own versions (installed, in the catalog), 0: unknown */
+    EXPECT(ok(K(C1_KOM_SKLEP_WERSJA, 0, C1_STREFA_APLIKACJA_PROBNA, 0x010002, 0x010100, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(ok(K(C1_KOM_SKLEP_WERSJA, 0, C1_STREFA_APLIKACJA_PROBNA, 0, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(ok(K(C1_KOM_SKLEP_WERSJA, 0, C1_STREFA_APLIKACJA_PROBNA, 0xffffff, 0xffffff, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_SKLEP_WERSJA, 0, C1_STREFA_APLIKACJA_PROBNA, 0x1000000, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_SKLEP_WERSJA, 0, C1_STREFA_APLIKACJA_PROBNA, 0, -1, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_SKLEP_WERSJA, 0, C1_STREFA_APLIKACJA_PROBNA, 1, 1, 1, 0), C1_KIER_OD_NADZORCY)); /* d, e: 0 */
+    EXPECT(zle(K(C1_KOM_SKLEP_WERSJA, 0, C1_STREFA_APLIKACJA_PROBNA, 1, 1, 0, 1), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_SKLEP_WERSJA, 1, C1_STREFA_APLIKACJA_PROBNA, 1, 1, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_SKLEP_WERSJA, 0, C1_STREFA_OGOLNA, 1, 1, 0, 0), C1_KIER_OD_NADZORCY)); /* not from the Sklep */
+    EXPECT(zle(K(C1_KOM_SKLEP_WERSJA, 0, C1_STREFA_APLIKACJA_PROBNA, 1, 1, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(ok(K(C1_KOM_SKLEP_KATALOG, 0, C1_SKLEP_KAT_DOBRY, 1, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_SKLEP_KATALOG, 0, C1_SKLEP_KAT_MAKS + 1, 1, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_SKLEP_KATALOG, 0, C1_SKLEP_KAT_DOBRY, 2, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_STAN, 1, C1_STREFA_APLIKACJA_PROBNA, 1, 0, 0, 0), C1_KIER_OD_NADZORCY)); /* obiekt 0 only */
+    EXPECT(zle(K(C1_KOM_SKLEP_STAN, 1, C1_STREFA_APLIKACJA_PROBNA, 0, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_SKLEP_KATALOG, 0, C1_SKLEP_KAT_DOBRY, 1, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_SKLEP_STAN, 0, C1_STREFA_APLIKACJA_PROBNA, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_URUCHOM_STREFE, 0, C1_STREFA_PROBNA, C1_STREFA_TRYB_MAKS + 1, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(ok(K(C1_KOM_STREFA_STAN, 0, C1_STREFA_APLIKACJA_PROBNA, C1_STREFA_KONIEC_OBRAZ, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_STAN, 0, C1_STREFA_APLIKACJA_PROBNA, C1_STREFA_STAN_MAKS + 1, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    /* SKARB_KLIENT e: nadzorca's image channel — uid 0, a zone's profile only */
+    EXPECT(ok(K(C1_KOM_SKARB_KLIENT, 0, C1_PROFIL_STREFA_APLIKACJA_PROBNA, 0, 0, 0, C1_SKARB_KL_OBRAZ), C1_KIER_STEROWANIE));
+    EXPECT(zle(K(C1_KOM_SKARB_KLIENT, 0, C1_PROFIL_STREFA_APLIKACJA_PROBNA, C1_UID_STREFA_APLIKACJA_PROBNA, 0, 0,
+                 C1_SKARB_KL_OBRAZ), C1_KIER_STEROWANIE)); /* the VMM's uid: never the image channel */
+    EXPECT(zle(K(C1_KOM_SKARB_KLIENT, 0, C1_PROFIL_NOTATKI, 0, 0, 0, C1_SKARB_KL_OBRAZ), C1_KIER_STEROWANIE));
+    EXPECT(zle(K(C1_KOM_SKARB_KLIENT, 0, C1_WL_SYSTEM, 0, 0, 0, C1_SKARB_KL_OBRAZ), C1_KIER_STEROWANIE));
+    EXPECT(zle(K(C1_KOM_SKARB_KLIENT, 0, C1_PROFIL_STREFA_APLIKACJA_PROBNA, 0, 0, 0, 2), C1_KIER_STEROWANIE));
+    /* the image's objects: names a client may use (skarbiec decides who writes them) */
+    EXPECT(ok(K(C1_KOM_SKARB_CZYTAJ, C1_OB_OBRAZ, 0, 0, 0, 0, 0), C1_KIER_DO_SKARBCA));
+    EXPECT(ok(K(C1_KOM_SKARB_CZYTAJ, C1_OB_OBRAZ_SKROT, 0, 0, 0, 0, 0), C1_KIER_DO_SKARBCA));
+    EXPECT(ok(K(C1_KOM_SKARB_CZYTAJ, C1_OB_OBRAZ_SKROT + 1, 0, 0, 0, 0, 0), C1_KIER_DO_SKARBCA)); /* 2b: place 1 */
+    EXPECT(ok(K(C1_KOM_SKARB_CZYTAJ, c1_ob_obrazu(1, C1_OBRAZ_KAWALKI), 0, 0, 0, 0, 0), C1_KIER_DO_SKARBCA));
+    EXPECT(ok(K(C1_KOM_SKARB_ZAPISZ, C1_OB_OBRAZ_NOWY, 1, 0, 0, 0, 0), C1_KIER_DO_SKARBCA));
+    EXPECT(zle(K(C1_KOM_SKARB_CZYTAJ, C1_OB_OBRAZ_KONIEC + 1, 0, 0, 0, 0, 0), C1_KIER_DO_SKARBCA));
+    EXPECT(ok(K(C1_KOM_SKARB_ZAPISZ, C1_OB_OBRAZ + 3, (int32_t)C1_OBRAZ_KAWALEK, 0, 0, 0, 0), C1_KIER_DO_SKARBCA));
+    EXPECT(ok(K(C1_KOM_SKARB_DANE, C1_OB_OBRAZ + 3, (int32_t)C1_OBRAZ_KAWALEK, 0, 0, 0, 0), C1_KIER_OD_SKARBCA));
+    EXPECT(zle(K(C1_KOM_SKARB_ZAPISZ, C1_OB_OBRAZ + 3, (int32_t)C1_OBRAZ_KAWALEK + 1, 0, 0, 0, 0), C1_KIER_DO_SKARBCA));
+    EXPECT(zle(K(C1_KOM_SKARB_ZAPISZ, C1_OB_DYSK + 3, (int32_t)C1_OBRAZ_KAWALEK, 0, 0, 0, 0), C1_KIER_DO_SKARBCA));
+    EXPECT(c1_strefa_ze_sklepu(C1_STREFA_APLIKACJA_PROBNA) && !c1_strefa_ze_sklepu(C1_STREFA_OGOLNA) &&
+           !c1_strefa_ze_sklepu(0) && !c1_strefa_ze_sklepu(C1_STREFY_MAKS + 1));
+    /* STREFY_STAN: the bits of the zones that exist, flags 0/1, no zone remembers without a disk */
+    EXPECT(ok(K(C1_KOM_STREFY_STAN, 0, wszystkie, 1, 1, wszystkie, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(ok(K(C1_KOM_STREFY_STAN, 0, 6, 0, 1, 0, 0), C1_KIER_STEROWANIE));
+    EXPECT(ok(K(C1_KOM_STREFY_STAN, 0, 0, 1, 0, 2, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFY_STAN, 0, 6, 1, 0, 0, 0), C1_KIER_OD_NADZORCY)); /* remembers without a disk */
+    EXPECT(zle(K(C1_KOM_STREFY_STAN, 0, wszystkie + 1, 1, 1, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFY_STAN, 0, 0, 2, 1, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFY_STAN, 0, 0, 1, 1, -1, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFY_STAN, 0, 0, 1, 1, 0, 1), C1_KIER_OD_NADZORCY)); /* closing, but not running */
+    EXPECT(ok(K(C1_KOM_STREFY_STAN, 0, 0, 1, 1, 6, 2), C1_KIER_OD_NADZORCY));  /* 0.10.2: zone 2 is closing */
+    EXPECT(zle(K(C1_KOM_STREFY_STAN, 0, 0, 1, 1, 6, 3), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFY_STAN, 0, 0, 1, 1, wszystkie, -1), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFY_STAN, 1, 0, 1, 1, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFY_STAN, 0, 0, 1, 1, 0, 0), C1_KIER_DO_NADZORCY)); /* from nadzorca only */
+    /* 0.10.7 step 6: WYLACZANIE — nadzorca → ekran on the control channel only, a = 0 / 1, nothing else */
+    EXPECT(ok(K(C1_KOM_WYLACZANIE, 0, 0, 0, 0, 0, 0), C1_KIER_STEROWANIE) && ok(K(C1_KOM_WYLACZANIE, 0, 1, 0, 0, 0, 0), C1_KIER_STEROWANIE));
+    EXPECT(zle(K(C1_KOM_WYLACZANIE, 0, 2, 0, 0, 0, 0), C1_KIER_STEROWANIE) && zle(K(C1_KOM_WYLACZANIE, 0, -1, 0, 0, 0, 0), C1_KIER_STEROWANIE));
+    EXPECT(zle(K(C1_KOM_WYLACZANIE, 1, 0, 0, 0, 0, 0), C1_KIER_STEROWANIE) && zle(K(C1_KOM_WYLACZANIE, 0, 0, 0, 0, 0, 1), C1_KIER_STEROWANIE));
+    EXPECT(zle(K(C1_KOM_WYLACZANIE, 0, 0, 0, 0, 0, 0), C1_KIER_DO_EKRANU) && zle(K(C1_KOM_WYLACZANIE, 0, 0, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    /* Ustawienia → nadzorca */
+    EXPECT(ok(K(C1_KOM_STREFA_TRWALOSC, 2, C1_JEDNORAZOWA, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(ok(K(C1_KOM_STREFA_TRWALOSC, 4, C1_STALA, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_TRWALOSC, 2, 2, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_TRWALOSC, 2, 1, 1, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_TRWALOSC, 0, 1, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_TRWALOSC, 2, 1, 0, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(ok(K(C1_KOM_STREFA_WYCZYSC, 3, 0, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_WYCZYSC, 3, 1, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_WYCZYSC, C1_STREFY_MAKS + 1, 0, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(ok(K(C1_KOM_STREFA_WYCZYSZCZONO, 3, C1_STREFA_WYCZ_OK, (int32_t)C1_STREFA_DYSK_KAWALKI, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(ok(K(C1_KOM_STREFA_WYCZYSZCZONO, 3, C1_STREFA_WYCZ_DZIALA, 0, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_WYCZYSZCZONO, 3, C1_STREFA_WYCZ_MAKS + 1, 0, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_WYCZYSZCZONO, 3, 0, (int32_t)C1_STREFA_DYSK_KAWALKI + 1, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_WYCZYSZCZONO, 3, 0, -1, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    /* 0.10.1 step 2 (ADR 0044): the zone's memory from its VMM, the balloon's target to it */
+    EXPECT(ok(K(C1_KOM_STREFA_PAMIEC, 0, 1700, 812, 0, 0, 3000), C1_KIER_DO_NADZORCY));
+    EXPECT(ok(K(C1_KOM_STREFA_PAMIEC, 0, 0, -1, 0, 0, 0), C1_KIER_DO_NADZORCY));               /* no statistics yet */
+    EXPECT(ok(K(C1_KOM_STREFA_PAMIEC, 0, C1_STREFA_PAMIEC_MAKS, 0, C1_STREFA_PAMIEC_MAKS, C1_STREFA_PAMIEC_MAKS, INT32_MAX),
+              C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PAMIEC, 1, 1700, 812, 0, 0, 0), C1_KIER_DO_NADZORCY));          /* obiekt */
+    EXPECT(zle(K(C1_KOM_STREFA_PAMIEC, 0, C1_STREFA_PAMIEC_MAKS + 1, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PAMIEC, 0, -1, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PAMIEC, 0, 0, -2, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PAMIEC, 0, 0, 0, -1, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PAMIEC, 0, 0, 0, 0, C1_STREFA_PAMIEC_MAKS + 1, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PAMIEC, 0, 0, 0, 0, 0, -1), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PAMIEC, 0, 0, 0, 0, 0, 0), C1_KIER_OD_NADZORCY));             /* from the VMM only */
+    EXPECT(ok(K(C1_KOM_STREFA_BALON, 2, 512, 0, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(ok(K(C1_KOM_STREFA_BALON, 1, 0, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));               /* the test program */
+    EXPECT(zle(K(C1_KOM_STREFA_BALON, 0, 512, 0, 0, 0, 0), C1_KIER_OD_NADZORCY));            /* no zone */
+    EXPECT(zle(K(C1_KOM_STREFA_BALON, 2, -1, 0, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_BALON, 2, C1_STREFA_PAMIEC_MAKS + 1, 0, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_BALON, 2, 512, 1, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_BALON, 2, 512, 0, 0, 0, 0), C1_KIER_STEROWANIE));
+    /* 0.10.2 step 1: closing in the background — the VMM says it, nadzorca asks it (power off) */
+    EXPECT(ok(K(C1_KOM_STREFA_ZAMYKA, 0, 0, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_ZAMYKA, 2, 0, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_ZAMYKA, 0, 0, 0, 0, 0, 1), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_ZAMYKA, 0, 0, 0, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    /* 0.14.0 step 2b: the guest's first picture in the window */
+    EXPECT(ok(K(C1_KOM_STREFA_OBRAZ_W_OKNIE, 0, 0, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_OBRAZ_W_OKNIE, 1, 0, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_OBRAZ_W_OKNIE, 0, 0, 0, 0, 0, 1), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_OBRAZ_W_OKNIE, 0, 0, 0, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    /* 0.25.1: STREFA_PROCESOR — the VMM's numbers (reason, buffers, contexts now ≤ since the start), gui's (zone, reason) */
+    EXPECT(ok(K(C1_KOM_STREFA_PROCESOR, 0, C1_STREFA_PROC_MIMO_KARTY, 0, 300, 1, 1), C1_KIER_DO_NADZORCY));
+    EXPECT(ok(K(C1_KOM_STREFA_PROCESOR, 0, C1_STREFA_PROC_BEZ_MOSTU, 0, 20, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(ok(K(C1_KOM_STREFA_PROCESOR, 0, C1_STREFA_PROC_POSREDNIK, C1_STREFA_PROC_LICZBA_MAKS, C1_STREFA_PROC_LICZBA_MAKS,
+                C1_STREFA_PROC_LICZBA_MAKS, C1_STREFA_PROC_LICZBA_MAKS), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PROCESOR, 0, 0, 0, 300, 0, 0), C1_KIER_DO_NADZORCY));                     /* no reason */
+    EXPECT(zle(K(C1_KOM_STREFA_PROCESOR, 0, C1_STREFA_PROC_MAKS + 1, 0, 300, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PROCESOR, 0, 1, -1, 300, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PROCESOR, 0, 1, 0, C1_STREFA_PROC_LICZBA_MAKS + 1, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PROCESOR, 0, 1, 0, 300, 2, 1), C1_KIER_DO_NADZORCY)); /* more now than since the start */
+    EXPECT(zle(K(C1_KOM_STREFA_PROCESOR, 0, 1, 0, 300, 0, C1_STREFA_PROC_LICZBA_MAKS + 1), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PROCESOR, 3, 1, 0, 300, 0, 0), C1_KIER_DO_NADZORCY));    /* obiekt 0 only */
+    EXPECT(ok(K(C1_KOM_STREFA_PROCESOR, 0, C1_STREFA_OGOLNA, C1_STREFA_PROC_BEZ_KARTY, 0, 300, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(ok(K(C1_KOM_STREFA_PROCESOR, 0, C1_STREFY_MAKS, C1_STREFA_PROC_MAKS, 0, 20, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PROCESOR, 0, 0, 1, 0, 300, 0), C1_KIER_OD_NADZORCY));    /* no zone */
+    EXPECT(zle(K(C1_KOM_STREFA_PROCESOR, 0, C1_STREFY_MAKS + 1, 1, 0, 300, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PROCESOR, 0, C1_STREFA_OGOLNA, 0, 0, 300, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PROCESOR, 0, C1_STREFA_OGOLNA, C1_STREFA_PROC_MAKS + 1, 0, 300, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PROCESOR, 0, C1_STREFA_OGOLNA, 1, -1, 300, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PROCESOR, 0, C1_STREFA_OGOLNA, 1, 0, 300, 1), C1_KIER_OD_NADZORCY)); /* e: 0 */
+    EXPECT(zle(K(C1_KOM_STREFA_PROCESOR, 1, C1_STREFA_OGOLNA, 1, 0, 300, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PROCESOR, 0, C1_STREFA_OGOLNA, 1, 0, 300, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_STREFA_PROCESOR, 0, C1_STREFA_OGOLNA, 1, 0, 300, 0), C1_KIER_STEROWANIE));
+    /* 0.25.5: STREFA_KARTA — the VMM's numbers of one measurement; nadzorca's per zone to Zasoby */
+    EXPECT(ok(K(C1_KOM_STREFA_KARTA, 0, 120, 3, 40, 0, C1_STREFA_KARTA_FL_MOST), C1_KIER_DO_NADZORCY));
+    EXPECT(ok(K(C1_KOM_STREFA_KARTA, 0, 0, 0, 0, 300, C1_STREFA_KARTA_FL_MOST | C1_STREFA_KARTA_FL_PADL), C1_KIER_DO_NADZORCY));
+    EXPECT(ok(K(C1_KOM_STREFA_KARTA, 0, C1_STREFA_PROC_LICZBA_MAKS, C1_STREFA_PROC_LICZBA_MAKS, C1_STREFA_PROC_LICZBA_MAKS,
+                C1_STREFA_PROC_LICZBA_MAKS, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_KARTA, 1, 1, 0, 0, 0, 1), C1_KIER_DO_NADZORCY));                      /* obiekt 0 only */
+    EXPECT(zle(K(C1_KOM_STREFA_KARTA, 0, -1, 0, 0, 0, 1), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_KARTA, 0, 0, C1_STREFA_PROC_LICZBA_MAKS + 1, 0, 0, 1), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_KARTA, 0, 0, 0, -1, 0, 1), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_KARTA, 0, 0, 0, 0, C1_STREFA_PROC_LICZBA_MAKS + 1, 1), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_KARTA, 0, 0, 0, 0, 0, C1_STREFA_KARTA_FL_STARE), C1_KIER_DO_NADZORCY)); /* nadzorca's flag */
+    EXPECT(ok(K(C1_KOM_STREFA_KARTA, C1_STREFA_OGOLNA, 5, 0, 10, 2, C1_STREFA_KARTA_FL_MAKS), C1_KIER_OD_NADZORCY));
+    EXPECT(ok(K(C1_KOM_STREFA_KARTA, C1_STREFY_MAKS, 0, 0, 0, 0, C1_STREFA_KARTA_FL_STARE), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_KARTA, 0, 5, 0, 10, 2, 1), C1_KIER_OD_NADZORCY));                     /* no zone */
+    EXPECT(zle(K(C1_KOM_STREFA_KARTA, C1_STREFY_MAKS + 1, 5, 0, 10, 2, 1), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_KARTA, C1_STREFA_OGOLNA, 5, 0, 10, 2, C1_STREFA_KARTA_FL_MAKS + 1), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_KARTA, C1_STREFA_OGOLNA, 5, -1, 10, 2, 1), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_KARTA, C1_STREFA_OGOLNA, 5, 0, 10, 2, 1), C1_KIER_DO_EKRANU));
+    EXPECT(ok(K(C1_KOM_STREFA_ZAMKNIJ, 2, 0, 0, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_ZAMKNIJ, 0, 0, 0, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_ZAMKNIJ, C1_STREFY_MAKS + 1, 0, 0, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_ZAMKNIJ, 2, 1, 0, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_ZAMKNIJ, 2, 0, 0, 0, 0, 0), C1_KIER_DO_NADZORCY)); /* never from a zone */
+    /* 0.10.1 step 3: the focus from gui, a session's share and "Mało pamięci" to Zasoby and gui */
+    EXPECT(ok(K(C1_KOM_STREFA_FOKUS, 0, 2, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(ok(K(C1_KOM_STREFA_FOKUS, 0, 0, 0, 0, 0, 0), C1_KIER_DO_NADZORCY)); /* no zone has the focus */
+    EXPECT(zle(K(C1_KOM_STREFA_FOKUS, 0, C1_STREFY_MAKS + 1, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_FOKUS, 0, -1, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_FOKUS, 1, 2, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_FOKUS, 0, 2, 1, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_FOKUS, 0, 2, 0, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(ok(K(C1_KOM_STREFA_PRZYDZIAL, 2, 1180, 2950, 1, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(ok(K(C1_KOM_STREFA_PRZYDZIAL, 3, 3000, 2950, 0, 0, 0), C1_KIER_OD_NADZORCY)); /* more than its share: shrinking */
+    EXPECT(zle(K(C1_KOM_STREFA_PRZYDZIAL, 0, 1180, 2950, 1, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PRZYDZIAL, C1_STREFY_MAKS + 1, 1180, 2950, 1, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PRZYDZIAL, 2, -1, 2950, 1, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PRZYDZIAL, 2, 1180, C1_STREFA_PAMIEC_MAKS + 1, 1, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PRZYDZIAL, 2, 1180, 2950, 2, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PRZYDZIAL, 2, 1180, 2950, 1, 0, 7), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_STREFA_PRZYDZIAL, 2, 1180, 2950, 1, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(ok(K(C1_KOM_MALO_PAMIECI, 0, 412, 0x6, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_MALO_PAMIECI, 0, 412, 0, 0, 0, 0), C1_KIER_OD_NADZORCY));            /* no zone in it */
+    EXPECT(zle(K(C1_KOM_MALO_PAMIECI, 0, 412, 1 << C1_STREFY_MAKS, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_MALO_PAMIECI, 0, 412, -1, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_MALO_PAMIECI, 0, -1, 0x6, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_MALO_PAMIECI, 2, 412, 0x6, 0, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_MALO_PAMIECI, 0, 412, 0x6, 1, 0, 0), C1_KIER_OD_NADZORCY));
+    EXPECT(zle(K(C1_KOM_MALO_PAMIECI, 0, 412, 0x6, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    /* nadzorca ↔ skarbiec: only a zone's profile is an owner whose data can be cleared this way */
+    EXPECT(ok(K(C1_KOM_SKARB_WYCZYSC, 0, C1_PROFIL_STREFA_BANK, 0, 0, 0, 0), C1_KIER_STEROWANIE));
+    EXPECT(zle(K(C1_KOM_SKARB_WYCZYSC, 0, C1_PROFIL_NOTATKI, 0, 0, 0, 0), C1_KIER_STEROWANIE));
+    EXPECT(zle(K(C1_KOM_SKARB_WYCZYSC, 0, C1_WL_SYSTEM, 0, 0, 0, 0), C1_KIER_STEROWANIE));
+    EXPECT(zle(K(C1_KOM_SKARB_WYCZYSC, 0, C1_PROFIL_STREFA_BANK, 0, 0, 0, 0), C1_KIER_DO_SKARBCA));
+    EXPECT(ok(K(C1_KOM_SKARB_WYCZYSZCZONO, 0, C1_PROFIL_STREFA_OGOLNA, 0, 12, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(ok(K(C1_KOM_SKARB_WYCZYSZCZONO, 0, C1_PROFIL_STREFA_OGOLNA, C1_SKARB_IO, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_SKARB_WYCZYSZCZONO, 0, C1_PROFIL_STREFA_OGOLNA, 1, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_SKARB_WYCZYSZCZONO, 0, C1_PROFIL_PLIKI, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    /* 0.10.10 step 1: the Instalator installs anew on the disk of the data — skarbiec gives the partition back */
+    EXPECT(ok(K(C1_KOM_SKARB_ZWOLNIJ, 0, 0, 0, 0, 0, 0), C1_KIER_STEROWANIE));
+    EXPECT(zle(K(C1_KOM_SKARB_ZWOLNIJ, 1, 0, 0, 0, 0, 0), C1_KIER_STEROWANIE));
+    EXPECT(zle(K(C1_KOM_SKARB_ZWOLNIJ, 0, 0, 0, 0, 0, 1), C1_KIER_STEROWANIE));
+    EXPECT(zle(K(C1_KOM_SKARB_ZWOLNIJ, 0, 0, 0, 0, 0, 0), C1_KIER_DO_SKARBCA));
+    EXPECT(ok(K(C1_KOM_SKARB_ZWOLNIONO, 0, 0, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_SKARB_ZWOLNIONO, 0, 1, 0, 0, 0, 0), C1_KIER_DO_NADZORCY));
+    EXPECT(zle(K(C1_KOM_SKARB_ZWOLNIONO, 0, 0, 0, 0, 0, 0), C1_KIER_OD_SKARBCA));
+    /* the pieces of a zone's disk: object ids past C1_OB_MAKS, one piece at most; nothing between */
+    EXPECT(ok(K(C1_KOM_SKARB_CZYTAJ, C1_OB_DYSK, 0, 0, 0, 0, 0), C1_KIER_DO_SKARBCA));
+    EXPECT(ok(K(C1_KOM_SKARB_USUN, C1_OB_DYSK + C1_STREFA_DYSK_KAWALKI - 1, 0, 0, 0, 0, 0), C1_KIER_DO_SKARBCA));
+    EXPECT(C1_OB_DYSK + C1_STREFA_DYSK_KAWALKI == C1_OB_OBRAZ); /* 0.32.4: 4 GiB, then the application's image at once */
+    EXPECT(zle(K(C1_KOM_SKARB_ZAPISZ, C1_OB_OBRAZ - 1, (int32_t)C1_STREFA_DYSK_KAWALEK + 1, 0, 0, 0, 0), C1_KIER_DO_SKARBCA));
+    EXPECT(zle(K(C1_KOM_SKARB_CZYTAJ, C1_OB_MAKS + 1, 0, 0, 0, 0, 0), C1_KIER_DO_SKARBCA));
+    EXPECT(zle(K(C1_KOM_SKARB_CZYTAJ, C1_OB_DYSK - 1, 0, 0, 0, 0, 0), C1_KIER_DO_SKARBCA));
+    EXPECT(zle(K(C1_KOM_SKARB_ZAPISZ, C1_OB_DYSK + 5, (int32_t)C1_STREFA_DYSK_KAWALEK + 1, 0, 0, 0, 0), C1_KIER_DO_SKARBCA));
+    EXPECT(zle(K(C1_KOM_SKARB_DANE, C1_OB_DYSK + 5, (int32_t)C1_STREFA_DYSK_KAWALEK + 1, 0, 0, 0, 0), C1_KIER_OD_SKARBCA));
+    EXPECT(ok(K(C1_KOM_SKARB_DANE, C1_OB_DYSK + 5, (int32_t)C1_STREFA_DYSK_KAWALEK, 0, 0, 0, 0), C1_KIER_OD_SKARBCA));
+    EXPECT(ok(K(C1_KOM_SKARB_WYNIK, C1_OB_DYSK + 5, C1_KOM_SKARB_CZYTAJ, C1_SKARB_BRAK, 0, 0, 0), C1_KIER_OD_SKARBCA));
+    /* 0.10.5 step 4 (T12): ROZMIAR only from ekran — the smallest size up to a surface's largest (0.11.0 step 1: any
+     * width — the zone's mode from the EDID), c 0/1/2 (2: full screen), the rest 0; a window surface that replaces the
+     * old one (e=1), never a panel or the desktop */
+    EXPECT(ok(K(C1_KOM_ROZMIAR, 1, C1_OKNO_MIN_SZER, C1_OKNO_MIN_WYS, 0, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(ok(K(C1_KOM_ROZMIAR, 1, 1360, 680, 1, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(ok(K(C1_KOM_ROZMIAR, 1, 1366, 696, C1_ROZMIAR_ZMAKSYMALIZOWANY, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(ok(K(C1_KOM_ROZMIAR, 1, 1089, 601, 0, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(ok(K(C1_KOM_ROZMIAR, 1, 1366, 768, C1_ROZMIAR_PELNY, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_ROZMIAR, 1, 1360, 680, 0, 0, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_ROZMIAR, 1, C1_OKNO_MIN_SZER - 1, 600, 0, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_ROZMIAR, 1, 800, C1_OKNO_MIN_WYS - 1, 0, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_ROZMIAR, 1, C1_POW_MAKS_BOK + 1, 600, 0, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_ROZMIAR, 1, 800, 600, 3, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_ROZMIAR, 1, 800, 600, -1, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_ROZMIAR, 1, 800, 600, 2, 1, 0), C1_KIER_OD_EKRANU));
+    /* 0.20.11 (ADR 0088): WITAJ e — the screen's refresh for a zone's display, 0..C1_HZ_MAKS */
+    EXPECT(ok(K(C1_KOM_WITAJ, 0, 1280, 800, C1_ROLA_STREFA, 1, 144), C1_KIER_OD_EKRANU));
+    EXPECT(ok(K(C1_KOM_WITAJ, 0, 1280, 800, C1_ROLA_STREFA, 1, C1_HZ_MAKS), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_WITAJ, 0, 1280, 800, C1_ROLA_STREFA, 1, C1_HZ_MAKS + 1), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_WITAJ, 0, 1280, 800, C1_ROLA_STREFA, 1, -1), C1_KIER_OD_EKRANU));
+    /* 0.30.0 (ADR 0113): the window as its session left it — a size or none; another picture next */
+    EXPECT(ok(K(C1_KOM_OKNO_SESJI, 0, 1920, 1080, 0, 0, 0), C1_KIER_OD_EKRANU) && ok(K(C1_KOM_OKNO_SESJI, 0, 0, 0, 0, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_OKNO_SESJI, 0, 1920, 0, 0, 0, 0), C1_KIER_OD_EKRANU) && zle(K(C1_KOM_OKNO_SESJI, 0, 0, 1080, 0, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_OKNO_SESJI, 0, C1_OKNO_MIN_SZER - 1, 800, 0, 0, 0), C1_KIER_OD_EKRANU) && zle(K(C1_KOM_OKNO_SESJI, 0, 800, C1_POW_MAKS_BOK + 1, 0, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_OKNO_SESJI, 1, 1920, 1080, 0, 0, 0), C1_KIER_OD_EKRANU) && zle(K(C1_KOM_OKNO_SESJI, 0, 1920, 1080, 1, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_OKNO_SESJI, 0, 1920, 1080, 0, 0, 0), C1_KIER_DO_EKRANU));
+    EXPECT(ok(K(C1_KOM_OKNO_ZMIANA, 1, 0, 0, 0, 0, 0), C1_KIER_DO_EKRANU) && zle(K(C1_KOM_OKNO_ZMIANA, 0, 0, 0, 0, 0, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_OKNO_ZMIANA, 1, 1, 0, 0, 0, 0), C1_KIER_DO_EKRANU) && zle(K(C1_KOM_OKNO_ZMIANA, 1, 0, 0, 0, 0, 0), C1_KIER_OD_EKRANU));
+    /* 0.20.10: WIDOCZNOSC only from ekran — a surface, a 0 minimized / 1 shown, the rest 0 */
+    EXPECT(ok(K(C1_KOM_WIDOCZNOSC, 1, 0, 0, 0, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(ok(K(C1_KOM_WIDOCZNOSC, 1, 1, 0, 0, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_WIDOCZNOSC, 1, 1, 0, 0, 0, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_WIDOCZNOSC, 0, 1, 0, 0, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_WIDOCZNOSC, C1_POW_MAKS + 1, 1, 0, 0, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(ok(K(C1_KOM_WIDOCZNOSC, 1, C1_ZASLONIETE, 0, 0, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_WIDOCZNOSC, 1, C1_ZASLONIETE + 1, 0, 0, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_WIDOCZNOSC, 1, -1, 0, 0, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_WIDOCZNOSC, 1, 1, 1, 0, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_WIDOCZNOSC, 1, 0, 0, 0, 0, 1), C1_KIER_OD_EKRANU));
+    /* 0.11.0 step 1 (D1): PELNY_EKRAN only to ekran — a surface, a 0/1, the rest 0 */
+    EXPECT(ok(K(C1_KOM_PELNY_EKRAN, 1, 1, 0, 0, 0, 0), C1_KIER_DO_EKRANU));
+    EXPECT(ok(K(C1_KOM_PELNY_EKRAN, 1, 0, 0, 0, 0, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_PELNY_EKRAN, 1, 1, 0, 0, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_PELNY_EKRAN, 0, 1, 0, 0, 0, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_PELNY_EKRAN, C1_POW_MAKS + 1, 1, 0, 0, 0, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_PELNY_EKRAN, 1, 2, 0, 0, 0, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_PELNY_EKRAN, 1, 1, 1, 0, 0, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_PELNY_EKRAN, 1, 1, 0, 0, 0, 1), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_ROZMIAR, 1, 800, 600, 0, 1, 0), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_ROZMIAR, 0, 800, 600, 0, 0, 0), C1_KIER_OD_EKRANU));
+    EXPECT(ok(K(C1_KOM_POWIERZCHNIA, 1, 1360, 680, C1_POW_OKNO, 0, 1), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_POWIERZCHNIA, 1, 1360, 680, C1_POW_OKNO, 0, 2), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_POWIERZCHNIA, 1, 1360, 680, C1_POW_OKNO, 1, 1), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_POWIERZCHNIA, 5, 1280, 800, C1_POW_PULPIT, 0, 1), C1_KIER_DO_EKRANU));
+    /* 0.10.11 step 2 (ADR 0051): a buffer of the card for a zone's window — its number, size, row, start; with a
+     * descriptor always, only to ekran; then "show it" with the damage */
+    EXPECT(ok(K(C1_KOM_STREFA_BUFOR, 1, 1, 1366, 768, 1366 * 4, 0), C1_KIER_DO_EKRANU));
+    EXPECT(ok(K(C1_KOM_STREFA_BUFOR, 1, C1_STREFA_BUFORY, 1, 1, 4, C1_STREFA_PRZES_MAKS), C1_KIER_DO_EKRANU));
+    EXPECT(ok(K(C1_KOM_STREFA_BUFOR, 1, 2, C1_POW_MAKS_BOK, 8, C1_STREFA_KROK_MAKS, 4096), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_STREFA_BUFOR, 1, 1, 1366, 768, 1366 * 4, 0), C1_KIER_OD_EKRANU));
+    EXPECT(zle(K(C1_KOM_STREFA_BUFOR, 0, 1, 1366, 768, 1366 * 4, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_STREFA_BUFOR, 1, 0, 1366, 768, 1366 * 4, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_STREFA_BUFOR, 1, C1_STREFA_BUFORY + 1, 1366, 768, 1366 * 4, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_STREFA_BUFOR, 1, 1, 0, 768, 1366 * 4, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_STREFA_BUFOR, 1, 1, C1_POW_MAKS_BOK + 1, 768, C1_STREFA_KROK_MAKS, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_STREFA_BUFOR, 1, 1, 1366, 0, 1366 * 4, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_STREFA_BUFOR, 1, 1, 1366, 768, 1366 * 4 - 4, 0), C1_KIER_DO_EKRANU)); /* a row too short */
+    EXPECT(zle(K(C1_KOM_STREFA_BUFOR, 1, 1, 1366, 768, 1366 * 4 + 2, 0), C1_KIER_DO_EKRANU)); /* not a multiple of 4 */
+    EXPECT(zle(K(C1_KOM_STREFA_BUFOR, 1, 1, 1, 1, C1_STREFA_KROK_MAKS + 4, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_STREFA_BUFOR, 1, 1, 1366, 768, 1366 * 4, 2), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_STREFA_BUFOR, 1, 1, 1366, 768, 1366 * 4, -4), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_STREFA_BUFOR, 1, 1, 1366, 768, 1366 * 4, C1_STREFA_PRZES_MAKS + 4), C1_KIER_DO_EKRANU));
+    EXPECT(c1_komunikat_z_deskryptorem(C1_KOM_STREFA_BUFOR, C1_KIER_DO_EKRANU));
+    EXPECT(!c1_komunikat_z_deskryptorem(C1_KOM_STREFA_OBRAZ, C1_KIER_DO_EKRANU));
+    EXPECT(ok(K(C1_KOM_STREFA_OBRAZ, 1, 1, 0, 0, 0, 0), C1_KIER_DO_EKRANU));
+    EXPECT(ok(K(C1_KOM_STREFA_OBRAZ, 1, C1_STREFA_BUFORY, 10, 20, 300, 40), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_STREFA_OBRAZ, 1, 0, 0, 0, 0, 0), C1_KIER_DO_EKRANU)); /* own pixels: ZATWIERDZ */
+    EXPECT(zle(K(C1_KOM_STREFA_OBRAZ, 1, C1_STREFA_BUFORY + 1, 0, 0, 0, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_STREFA_OBRAZ, C1_POW_MAKS + 1, 1, 0, 0, 0, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_STREFA_OBRAZ, 1, 1, -1, 0, 0, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_STREFA_OBRAZ, 1, 1, 0, 0, C1_POW_MAKS_BOK + 1, 0), C1_KIER_DO_EKRANU));
+    EXPECT(zle(K(C1_KOM_STREFA_OBRAZ, 1, 1, 0, 0, 0, 0), C1_KIER_OD_EKRANU));
+}
+
+/* 0.11.0 step 4 (ADR 0052, T6): dragging between windows — ekran and its clients, ekran → a zone's VMM */
+void przeciaganie(void)
+{
+    const enum c1_kanal_kierunek do_e = C1_KIER_DO_EKRANU, od_e = C1_KIER_OD_EKRANU;
+    EXPECT(ok(K(C1_KOM_PRZECIAGANIE, 1, C1_PZ_FOLDER, 3, 1, C1_DOK_PIERWSZY, C1_FOLDER_OBRAZY), do_e));
+    EXPECT(ok(K(C1_KOM_PRZECIAGANIE, 1, C1_PZ_STALY, 1, 1, C1_FOLDER_MUZYKA, 0), do_e));    /* a standard folder */
+    EXPECT(ok(K(C1_KOM_PRZECIAGANIE, 1, C1_PZ_PENDRIVE, 2, 0, 0, 0), do_e));               /* the stick's: no entry */
+    EXPECT(zle(K(C1_KOM_PRZECIAGANIE, 1, C1_PZ_FOLDER, 3, 1, 0, 0), od_e));                /* the direction */
+    EXPECT(zle(K(C1_KOM_PRZECIAGANIE, 0, C1_PZ_FOLDER, 3, 1, 0, 0), do_e));                /* no surface */
+    EXPECT(zle(K(C1_KOM_PRZECIAGANIE, 1, C1_PZ_MAKS + 1, 1, 0, 0, 0), do_e));
+    EXPECT(zle(K(C1_KOM_PRZECIAGANIE, 1, C1_PZ_FOLDER, 0, 0, 0, 0), do_e));                /* nothing dragged */
+    EXPECT(zle(K(C1_KOM_PRZECIAGANIE, 1, C1_PZ_FOLDER, C1_DOK_MAKS + 1, 0, 0, 0), do_e));
+    EXPECT(zle(K(C1_KOM_PRZECIAGANIE, 1, C1_PZ_FOLDER, 2, 3, 0, 0), do_e));                /* more folders than entries */
+    EXPECT(zle(K(C1_KOM_PRZECIAGANIE, 1, C1_PZ_FOLDER, 1, 0, C1_DOK_PIERWSZY - 1, 0), do_e)); /* not an entry */
+    EXPECT(zle(K(C1_KOM_PRZECIAGANIE, 1, C1_PZ_FOLDER, 1, 0, 0, -1), do_e));
+    EXPECT(ok(K(C1_KOM_UPUSZCZANIE_CO, 2, C1_PZ_PULPIT, 1, 0, C1_DOK_PIERWSZY, C1_FOLDER_PULPIT), od_e));
+    EXPECT(zle(K(C1_KOM_UPUSZCZANIE_CO, 2, C1_PZ_PULPIT, 1, 0, C1_DOK_PIERWSZY, C1_FOLDER_PULPIT), do_e));
+    EXPECT(ok(K(C1_KOM_PRZECIAGANIE_CEL, 1, C1_PC_FOLDER, C1_FOLDER_PULPIT, 0, 0, 0), do_e));
+    EXPECT(ok(K(C1_KOM_PRZECIAGANIE_CEL, 1, C1_PC_KOSZ, 0, 0, 0, 0), do_e));
+    EXPECT(ok(K(C1_KOM_PRZECIAGANIE_CEL, 1, 0, 0, 0, 0, 0), do_e));                       /* nothing */
+    EXPECT(zle(K(C1_KOM_PRZECIAGANIE_CEL, 1, C1_PC_FOLDER, 0, 0, 0, 0), do_e));            /* a folder without its number */
+    EXPECT(zle(K(C1_KOM_PRZECIAGANIE_CEL, 1, C1_PC_KOSZ, 5, 0, 0, 0), do_e));
+    EXPECT(zle(K(C1_KOM_PRZECIAGANIE_CEL, 1, C1_PC_STREFA, 1, 0, 0, 0), do_e));            /* a session: only ekran knows */
+    EXPECT(zle(K(C1_KOM_PRZECIAGANIE_CEL, 1, 0, 7, 0, 0, 0), do_e));
+    EXPECT(ok(K(C1_KOM_UPUSZCZANIE, 2, -40, 900, C1_UP_RUCH, C1_MOD_CTRL, 0), od_e));
+    EXPECT(ok(K(C1_KOM_UPUSZCZANIE, 2, 10, 20, C1_UP_UPUSC, 0, 0), od_e));
+    EXPECT(zle(K(C1_KOM_UPUSZCZANIE, 2, 10, 20, C1_UP_UPUSC + 1, 0, 0), od_e));
+    EXPECT(zle(K(C1_KOM_UPUSZCZANIE, 2, 10, 20, C1_UP_RUCH, C1_MOD_MASKA + 1, 0), od_e));
+    EXPECT(zle(K(C1_KOM_UPUSZCZANIE, 2, 10, 20, C1_UP_RUCH, 0, 1), od_e));
+    EXPECT(ok(K(C1_KOM_PRZECIAGANIE_GDZIE, 2, 1, 0, 0, 0, 0), od_e) && zle(K(C1_KOM_PRZECIAGANIE_GDZIE, 2, 2, 0, 0, 0, 0), od_e));
+    EXPECT(ok(K(C1_KOM_PRZECIAGANIE_KONIEC, 2, C1_PC_STREFA, C1_STREFA_BANK, C1_MOD_CTRL, 0, 0), od_e));
+    EXPECT(ok(K(C1_KOM_PRZECIAGANIE_KONIEC, 2, C1_PC_FOLDER, C1_DOK_PIERWSZY, 0, 0, 0), od_e));
+    EXPECT(zle(K(C1_KOM_PRZECIAGANIE_KONIEC, 2, C1_PC_STREFA, C1_STREFY_MAKS + 1, 0, 0, 0), od_e));
+    EXPECT(zle(K(C1_KOM_PRZECIAGANIE_KONIEC, 2, C1_PC_PENDRIVE, 0, 0, 0, 0), od_e));       /* never onto the stick */
+    EXPECT(ok(K(C1_KOM_PRZECIAGANIE_KONIEC, 2, C1_PC_APLIKACJA, C1_APL_PODGLAD, 0, 0, 0), od_e)); /* 0.30.0 */
+    EXPECT(zle(K(C1_KOM_PRZECIAGANIE_KONIEC, 2, C1_PC_APLIKACJA, C1_APL_MAKS + 1, 0, 0, 0), od_e) &&
+           zle(K(C1_KOM_PRZECIAGANIE_KONIEC, 2, C1_PC_APLIKACJA, 0, 0, 0, 0), od_e));
+    EXPECT(ok(K(C1_KOM_PRZECIAGANIE_APL, 1, 0, 0, 0, 0, 0), do_e) && ok(K(C1_KOM_PRZECIAGANIE_APL, 1, (1 << C1_APL_MAKS) - 1, 0, 0, 0, 0), do_e));
+    EXPECT(zle(K(C1_KOM_PRZECIAGANIE_APL, 1, 1 << C1_APL_MAKS, 0, 0, 0, 0), do_e) && zle(K(C1_KOM_PRZECIAGANIE_APL, 1, -1, 0, 0, 0, 0), do_e) &&
+           zle(K(C1_KOM_PRZECIAGANIE_APL, 1, 1, 1, 0, 0, 0), do_e) && zle(K(C1_KOM_PRZECIAGANIE_APL, 0, 1, 0, 0, 0, 0), do_e) &&
+           zle(K(C1_KOM_PRZECIAGANIE_APL, 1, 1, 0, 0, 0, 0), od_e));
+    EXPECT(zle(K(C1_KOM_PRZECIAGANIE_KONIEC, 2, C1_PC_KOSZ, 0, 0, 1, 0), od_e));
+    EXPECT(ok(K(C1_KOM_UPUSC_STREFA, 1, 0, 0, 1, 0, 0), od_e) && ok(K(C1_KOM_UPUSC_STREFA, 1, 1919, 1079, C1_PRZ_DO_STREFY_MAKS, 0, 0), od_e));
+    EXPECT(zle(K(C1_KOM_UPUSC_STREFA, 1, -1, 0, 1, 0, 0), od_e) && zle(K(C1_KOM_UPUSC_STREFA, 1, 0, 0, 0, 0, 0), od_e));
+    EXPECT(zle(K(C1_KOM_UPUSC_STREFA, 1, 0, 0, C1_PRZ_DO_STREFY_MAKS + 1, 0, 0), od_e) &&
+           zle(K(C1_KOM_UPUSC_STREFA, 1, 0, 0, 1, 0, 0), do_e));
+    EXPECT(!c1_komunikat_z_deskryptorem(C1_KOM_PRZECIAGANIE, do_e) && !c1_komunikat_z_deskryptorem(C1_KOM_UPUSC_STREFA, od_e));
+    /* step 5: the clipboard */
+    EXPECT(ok(K(C1_KOM_SCHOWEK_USTAW, 1, 1, 0, 0, 0, 0), do_e) && ok(K(C1_KOM_SCHOWEK_USTAW, 1, 1 << 20, 0, 0, 0, 0), do_e));
+    EXPECT(zle(K(C1_KOM_SCHOWEK_USTAW, 1, 0, 0, 0, 0, 0), do_e) && zle(K(C1_KOM_SCHOWEK_USTAW, 1, (1 << 20) + 1, 0, 0, 0, 0), do_e));
+    EXPECT(zle(K(C1_KOM_SCHOWEK_USTAW, 1, 5, 1, 0, 0, 0), do_e) && zle(K(C1_KOM_SCHOWEK_USTAW, 1, 5, 0, 0, 0, 0), od_e));
+    EXPECT(ok(K(C1_KOM_SCHOWEK_DAJ, 1, 0, 0, 0, 0, 0), do_e) && zle(K(C1_KOM_SCHOWEK_DAJ, 1, 1, 0, 0, 0, 0), do_e) &&
+           zle(K(C1_KOM_SCHOWEK_DAJ, 0, 0, 0, 0, 0, 0), do_e));
+    EXPECT(ok(K(C1_KOM_SCHOWEK, 1, 9, C1_STREFA_BANK, 0, 0, 0), od_e) && ok(K(C1_KOM_SCHOWEK, 1, 9, 0, 0, 0, 0), od_e));
+    EXPECT(zle(K(C1_KOM_SCHOWEK, 1, 0, 0, 0, 0, 0), od_e) && zle(K(C1_KOM_SCHOWEK, 1, 9, C1_STREFY_MAKS + 1, 0, 0, 0), od_e) &&
+           zle(K(C1_KOM_SCHOWEK, 1, 9, 0, 0, 0, 0), do_e));
+    EXPECT(c1_komunikat_z_deskryptorem(C1_KOM_SCHOWEK_USTAW, do_e) && c1_komunikat_z_deskryptorem(C1_KOM_SCHOWEK, od_e) &&
+           !c1_komunikat_z_deskryptorem(C1_KOM_SCHOWEK_DAJ, do_e));
+}

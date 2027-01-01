@@ -1,0 +1,2 @@
+"Cannot divide by zero" = "Cannot divide by zero"
+"Result out of range" = "Result out of range"

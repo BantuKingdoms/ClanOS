@@ -1,0 +1,235 @@
+C1 — PLAN I CO DO ZROBIENIA
+===========================
+
+Jedno miejsce na plan (ADR 0035): mapa drogi, co teraz, co w kolejnych wersjach, otwarte decyzje i działania
+właściciela, sprawdzenia na laptopach, rozwiązania tymczasowe. Kroki bieżącej wersji robione są w jej planie (punkt 1).
+Bez historii: co się zmieniło — CHANGELOG.md, decyzje i powody - docs/adr/; zamknięte plany - w historii git.
+Dokument jest bezosobowy: „właściciel” to opiekun projektu (decyzje produktowe, testy na sprzęcie), „asystent” — każdy
+asystent pracujący w repo (AGENTS.md).
+Stan: 0.33.5 (Główna i Beta) — modularność jądra (podpisane moduły sterowników, obraz sterowniki.img, izolowany ładowacz, ADR 0134) oraz stabilniejszy instalator na dyskach SSD.
+Temat: modularność jądra i zgodność ze sprzętem (ADR 0134).
+Data: 2026-12-30.
+Oznaczenia:  [!] decyzja albo działanie właściciela [ ] do zrobienia [~] częściowo [x] zrobione
+Praca wielu asystentów (AGENTS.md): punkt, który ktoś zaczyna, dostaje „[w toku: <Asystent>, gałąź …]”.
+  
+0. TERAZ
+-----------------------------------------------
+    [!] klucz podpisu: środowisko `release-signing` z gałęziami `main` i `beta` i sekretem w środku (docs/INSTRUKCJA.md, „Klucz podpisu”, 3–5);
+        stary sekret repozytorium usunąć dopiero potem (ADR 0125)
+    [!] reguła gałęzi „Main i Beta; Zakaz Usuwania”: dodać „Block force pushes”
+
+
+1. DO ZROBIENIA PRZY OKAZJI (bez ustalonej daty, konkretnej wersji itp)
+-----------------------------------------------
+
+    [ ] z audytu 0.16.0 — średnie i niskie: V3, V4, W4, C3, reszta B6 i N5 (gładzik I2C) — Clan-OS#310
+    [ ] Clan-OS#272 CI: niewyjaśniony błąd stref „zła ramka” na porcie plików (gość z mikrofonem — wyjaśniony i naprawiony w 0.29.5)
+    [ ] Clan-OS#208 jądro strefy: awaria gościa przy 48 połączeniach naraz (test-most)
+    [ ] testy QEMU: `Maszyna.dwuklik` czeka 10 s na wpis w logu, który nie przychodzi (ekran zapisuje tylko zmianę) — ruch o
+        1 piksel po kliknięciach wystarczy; testy w CI skrócą się o kilka minut
+    [ ] strefa próbna skończyła się sama raz w CI (2026-12-23, `test-most`, „potrójny błąd” po 7 s, KVM; 1 z 12 przebiegów): gdy
+        się powtórzy, najpierw zapis rejestrów gościa w logu VMM-a (`src/strefa/kvm.c`)
+
+
+2. MAPA DROGI (ADR 0035)
+------------------------------------
+    potem:   do ustalenia przez Conrada3k; audyty bezpieczeństwa (punkt 3) → 1.0
+    Laptop:  małe kroki po zgłoszeniach właściciela, w dowolnej wersji jako PATCH
+Za nami: 0.8 Pliki, 0.9 Sieć, 0.10 Strefy, 0.11 Pliki ze stref, 0.12 Dźwięk, 0.13 Bezpieczny start, 0.14 Aplikacje i Uniwersalizm,
+0.15–0.18 porządki, 0.19 Przeprowadzka, 0.21 Skalowanie, 0.22 Gałąź Beta, 0.23 Laptop, 0.24 Zasoby, 0.25 Wersje aplikacji ze
+Sklepu, 0.26 Fundamenty, 0.27 Wydajność, 0.28 Dwa języki, pliki bez pytań i LibreOffice, 0.29 Spokojny
+start i sen, 0.30 Gładzik, pendrive'y i dokumenty, 0.31 Bluetooth, 0.32 Powiadomienia, 0.33 Modularność jądra — szczegóły w CHANGELOG.md.
+Wersje: MINOR (0.28, 0.29…) = nowy temat z mapy; PATCH (0.29.1…) = kolejne kroki i poprawki w temacie. Wersje PATCH
+z poprawionym jądrem i pakietami przeglądarki wydaje też robot (ADR 0047), a C1 na dysku pobiera każde wydanie sam
+(ADR 0046) — pendrive tylko do nowych instalacji.
+
+
+3. NASTĘPNE WERSJE I PÓŹNIEJ (zakres wstępny — dokładny plan pisze pierwszy czat danej wersji: docs/PLAN-<wersja>.txt)
+-------------------------------------------------------------------------------------------------------------------
+Tematy kolejnych wersji MINOR ustala właściciel.
+
+Bezpieczeństwo — audyty przed 1.0 (ADR 0075):
+    [ ] Sklep, katalog i obrazy aplikacji, program startowy Discorda, UDP w moście, mikrofon (ADR 0064)
+    [ ] fuzzing, testy penetracyjne i izolacji, analiza statyczna, dokumentacja końcowa; „opakowanie” pośrednika grafiki
+        (RYZYKA R100: węższe listy, limity czasu pracy karty)
+    [ ] nadzorca: mniej capabilities (`SYS_ADMIN`; klatka już jest — ADR 0112, obcych danych sam nie czyta — ADR 0122);
+        fuzzing wszystkich urządzeń VMM-a, GPU 3D w osobnym procesie (Clan-OS#232); opcje jądra osiągalne z zewnątrz (Clan-OS#231 p. 2);
+        ścieżka klawiszy hasła (wejście → ekran → gui → skarbiec; Clan-OS#236 p. 3); pilne wydanie przy krytycznej poprawce
+        Firefoksa, znak „czeka poprawka przeglądarki” (Clan-OS#233); wymiana albo wyłączenie i965 (Clan-OS#237 p. 3); DNS przez
+        HTTPS/TLS w łączniku (Clan-OS#238 p. 1); koniec ogłoszenia formatu 1 (ADR 0056 T1)
+    [ ] kCFI w jądrze C1 (ADR 0062 pkt 2, RYZYKA R11): Clang, który zachowa `KSTACK_ERASE`; najpierw `CFI_PERMISSIVE`
+        na X230 i IdeaPadzie z raportem na pendrive, potem pełne kCFI; `UBSAN_LOCAL_BOUNDS` razem z nim
+    [ ] łatki jądra C1 (`jadro/latki/`, ADR 0119): przy każdej nowej linii jądra sprawdzić, czy Linux nie ma już tych zmian u siebie
+    [ ] WPA3 (SAE), szyfrowany DNS (dostawcę wybiera właściciel), CET w programach i jądrze
+    [ ] ochrona jądra „piętro niżej” (mały hiperwizor pod jądrem, jak VBS/HVCI, pKVM; ADR 0062 pkt 3) — po 1.0; wymaga przebudowy
+        stref (ADR 0042)
+    [ ] własny shim podpisany przez Microsoft — start z Secure Boot bez dopisywania klucza (ADR 0108; przy 1.0)
+
+Laptop i zasilanie:
+    [ ] usypianie po bezczynności, wybór działania pokrywy i przycisku zasilania, wyłączenie po długim śnie (ADR 0109);
+        przyciemnianie po bezczynności; pamiętanie jasności między startami (zapis `C1U5` musi zostać czytelny dla Głównej, ADR 0090 Z1)
+    [ ] cały ekran sam w 60 Hz na baterii (dziś okna stref, a ekran — wybór w Ustawieniach → Ekran), oszczędzanie panelu na kartach
+        AMD (ABM; ADR 0096)
+    [ ] inne klawisze Fn poza głośnością, jasnością i snem; podświetlenie klawiatury ASUS
+    [ ] MacBooki: gładziki SPI (applespi), Magic Trackpad przez Bluetooth, klawisz Fn i podświetlenie klawiatury, Wi-Fi, kamera
+    [ ] laptopy z ATPX (Radeon przed ok. 2019 nie zaśnie)
+    [ ] zgodność ze sprzętem dalej (ADR 0129; każdy punkt to osobny krok z plikami producenta i testem na sprzęcie): dźwięk przez SOF
+        (nowsze Intele z mikrofonem na DSP), wzmacniacze Cirrus i TI (TAS2781), AMD PMF (profil pracy nowszych Ryzenów),
+        Radeony sprzed 2012 (sterownik radeon; dziś obraz z firmware) i szybka grafika na GCN 1–2, gładziki przez SMBus, Toshiba i stare Samsungi,
+        Surface, Hyper-V, internet z iPhone'a po USB i z modemów komórkowych, napędy CD i DVD z nagrywaniem (życzenie właściciela), stan ładowarki USB-C (UCSI), wentylatory i próg ładowania baterii w Ustawieniach
+    [ ] Wi-Fi: Qualcomm ath11k / ath12k i Broadcom (brcmfmac — nowsze MacBooki); sieci tylko WPA3 (SAE, 6 GHz), firmowe i uczelniane z loginem
+        (WPA2-Enterprise, eduroam), sieci ukryte; losowy adres karty; logowanie na stronie w sieciach otwartych
+    [ ] Bluetooth: mikrofon słuchawek (HFP), ich przyciski (AVRCP), klawiatura na ekranie hasła, AR3011/AR3012; IPv6
+    [ ] C1 na stare laptopy 32-bit / BIOS jako boczna wersja, po 1.0 (Clan-OS#99)
+
+Aplikacje ze Sklepu:
+    [ ] linki z rozmów Discorda otwierane w Przeglądarce C1 — za zgodą użytkownika, bez drogi z powrotem do strefy (linki Spotify otwiera
+        przeglądarka w jego strefie, ADR 0133)
+
+Wygląd i okna:
+    [ ] skale ponad 150 % i kroki drobniejsze niż 25 % (4K na małym ekranie); skala w strefie bez ponownego otwarcia
+        sesji; Discord (Chromium) i okna GTK Firefoksa w skali C1 — wp_fractional_scale_v1 i wp_viewporter w kompozytorze strefy;
+        czcionki w jednym pliku rdzenia dawanym przez nadzorcę (deskryptor), gdy rozmiar obrazu zacznie przeszkadzać; większy
+        kursor osobno od skali (dostępność)
+    [ ] okienko „Zachować ten tryb?” po zmianie rozdzielczości albo odświeżania — bez odpowiedzi w 15 s wraca poprzedni; jasność
+        monitora przez DDC/CI
+    [ ] zmiana rozmiaru okien aplikacji C1 (Pliki, Notatki, Podgląd), przyciąganie okien do połowy ekranu; przewijanie
+        w pozostałych sekcjach Ustawień
+    [ ] ekran składający pulpit kartą; klatki na sekundę w Zasobach
+    [ ] obraz USB jako dysk maszyny wirtualnej: ekran powitalny z wyborem języka także tam (dziś C1 widzi zwykły dysk i startuje po polsku)
+    [ ] maszyny wirtualne: rozdzielczość za oknem VirtualBoxa (dodatki gościa), VMware niesprawdzony; tablet USB (pozycja bezwzględna)
+
+Języki, Instalator, aktualizacje:
+    [ ] angielskie opisy nowych wersji z sieci (dziś ogłoszenie ma tylko polski; nowy format — ADR 0090 Z1); trzeci język; układ
+        klawiatury do wyboru
+    [ ] dysk, który urósł po sklonowaniu (naprawa kopii tablicy partycji); postęp instalacji w procentach dla każdego kroku; drugi,
+        pusty dysk jako miejsce na dane
+    [ ] aktualizacja pendrive'a przez sieć; wznawianie przerwanego pobierania; kompresja paczki i aktualizacja tylko zmienionych
+        części; pełna historia zmian w C1; robot dla musl i plików od producentów kart
+
+Pliki i dokumenty:
+    [ ] rozpakowywanie ZIP w Plikach (w osobnym procesie, jak dekoder) i „Spakuj”
+    [ ] napędy CD i DVD, także na USB: płyty w Plikach jak pendrive, odtwarzanie płyt audio w Muzyce i nagrywanie płyt (właściciel,
+        2026-12-27); jądro nie ma dziś sterownika napędu, więc przy okazji Przeglądarka z ISO (niżej, „Strefy i przeglądarka”)
+    [ ] zapis na pendrive'y NTFS; przenoszenie plików między folderami pendrive'a; dyski w sieci lokalnej (SMB) — w osobnej strefie
+    [ ] „Nowy dokument / arkusz / prezentacja” w Plikach i na pulpicie, gdy LibreOffice jest zainstalowany; motyw C1
+        w LibreOffice przy otwartym oknie
+    [ ] kilka plików naraz w oknie „Otwórz” programu w strefie; wybór formatu w oknie „Zapisz jako” (dziś mówi o nim końcówka nazwy)
+    [ ] miniatury PDF-ów, filmów i dokumentów bez własnego obrazka (robi go strefa programu, C1 dostaje same piksele);
+        „ostatnio otwierane”
+    [ ] obrazy i pliki w schowku, historia schowka; kopiowanie folderów z Ctrl
+    [ ] pełne NFC i pełne porównanie wielkości liter Unicode w nazwach plików
+    [ ] Przeglądarka PDF C1; książki EPUB (aplikacja ze Sklepu); wideo z Plików
+    [ ] Podgląd: pełny ekran, pokaz slajdów; HEIC, AVIF, TIFF, SVG
+    [ ] Muzyka (ADR 0084): M4A/AAC, Opus i ALAC
+        (nowe dekodery — `docs/ZALEZNOSCI.md`); okładki albumów; biblioteka zapamiętana w skarbcu; listy odtwarzania
+    [ ] budzik w Zegarze
+
+Strefy i przeglądarka:
+    [ ] rozmowy na stronach (Meet, Teams): UDP w Raptor Bridge ma dziś tylko Discord (zgoda „rozmowy”, ADR 0071); UDP dla
+        przeglądarki — decyzja właściciela, gdy będzie potrzebne; kamera
+    [ ] szybki start sesji (zamrożony stan, zapasowa czysta maszyna); wspólne strony obrazu bazowego w pamięci między
+        strefami (DAX)
+    [ ] katalog Sklepu ponad 32 wpisy (nowy format — ADR 0090 Z1)
+    [ ] wspólna strefa na drobne, zaufane aplikacje (przełącznik osobna / wspólna; przeglądarka zawsze osobna; ADR 0024);
+        przypomnienie przy wysyłaniu pliku z internetu do wspólnej strefy
+    [ ] Przeglądarka C1: okno, karty i pasek adresu jako aplikacja C1, silnik (kierunek: WPE WebKit) w strefie (ADR 0025)
+    [ ] obraz przeglądarki na ISO (ADR 0050): jądro C1 bez napędu CD, więc C1 z ISO nie ma przeglądarki
+
+Grafika i filmy:
+    [ ] filmy bez kopii (karta rozpakowuje prosto do bufora strefy — bufor w kafelkach Y); HEVC i VP8 kartą na IdeaPadzie; VP9
+        i AV1 kartą (nowsze karty, sterownik xe); robot dla FFmpeg strefy (RYZYKA R114); procesor dekodera filmów doliczony do
+        sesji w Zasobach; osobny wątek dekodera
+    [ ] szybka grafika dalej (ADR 0080, 0088 — po pomiarach na sprzęcie, przebudowa z ADR): karta osobna dla stref przez
+        PRIME (pełna moc RX 6700S, wybór karty w Ustawieniach); bufory kafelkowe i DCC; test mostu amdgpu z prawdziwą
+        Mesą; pierścień w pamięci wspólnej zamiast komunikatów między VMM-em a pośrednikiem (po pomiarze potoku próśb na
+        sprzęcie, ADR 0099); rezerwa GTT dla buforów bez miejsca w VRAM; pomijanie kopii tapety
+    [ ] karty Intela ze sterownikiem xe (Lunar Lake i nowsze), Arc, NVIDIA (nouveau): miejsce w C1 jest gotowe (ADR 0126; praca:
+        `scripts/sprawdz-karty.py --plan xe`), brakuje mostu „native context” w Mesie — sprawdzać przy nowych wydaniach Mesy;
+        karty AMD stacjonarne
+
+Dźwięk:
+    [ ] HDMI, karty, słuchawki i mikrofony USB; głośniki ze wzmacniaczami Cirrus (CS35L41, ASUS 2023+); mikrofon cyfrowy
+        AMD (ACP)
+    [ ] tłumienie echa i szumu, automatyczny poziom mikrofonu; wyrównywanie głośności, kompresor; korektor i scena dla każdej sesji
+        osobno; dźwięk 5.1 z filmów; śledzenie ruchu głowy, zbiory HRTF z pomiarów; kształtowanie szumu
+
+
+4. DO SPRAWDZENIA NA PRAWDZIWYM SPRZĘCIE (ThinkPad X230, Lenovo IdeaPad 110-15ISK, ASUS ROG Zephyrus G14 2022)
+-----------------------------------------------------------------------------------------------------------
+Tylko to, czego nikt jeszcze nie sprawdził na laptopie; sprawdzone punkty znikają. Co wyjdzie źle — zgłoszenie na GitHubie
+(etykiety „feedback”, „błąd”, „pomysł”) albo w czacie, najlepiej z raportem (Ustawienia → Informacje → „Zapisz raport na pendrive”).
+
+0.33.1 BETA (modularność jądra — ADR 0134) sprawdzona na Zephyrusie G14 przed przeniesieniem do Głównej; w 0.33.3 BETA i przy okazji zostaje:
+  [ ] laptop z kartą Intela (X230 lub IdeaPad 110): `i915`, dźwięk (w tym diody wyciszenia dźwięku/mikrofonu po załadowaniu `snd_ctl_led`), Wi-Fi, gładzik i czytnik kart SD po aktualizacji
+  [ ] podłączenie nowej karty sieciowej USB lub telefonu Android na odblokowanym pulpicie ładuje sterownik i pyta o zgodę; podłączenie na ekranie
+      blokady albo ekranie hasła czeka z załadowaniem sterownika aż do odblokowania / wejścia na pulpit (w QEMU sprawdza `test-moduly.sh`)
+  [ ] start z pendrive'a C1 tej samej wersji co na dysku komputera: `sterowniki.img` otwierany z pendrive'a (log nadzorcy), a ponowna instalacja lub usunięcie C1 na dysku nie zamyka ładowacza
+
+Sprzęt, którego dotyczą 0.32.2 i 0.32.3 — do sprawdzenia przy okazji (QEMU go nie udaje):
+  [ ] telefon z Androidem kablem, w telefonie „Tethering przez USB”: okienko „Podłączono nową kartę sieciową”, „Pozwól” — strona się otwiera, a Ustawienia →
+      Sieć → Karty sieciowe mówią „Telefon: internet przez USB”
+  [ ] karta Wi-Fi na USB: okienko ze zgodą, lista sieci, połączenie; po wyjęciu wraca karta wbudowana. Gdy na liście kart jest
+      „Brak sterownika” — zdjęcie z identyfikatorem
+  [ ] ktoś z komputerem sprzed 2015 (np. Celeron J1800): Wi-Fi i internet z telefonu
+  [ ] karta SD w czytniku X230 i IdeaPada: „Karta SD” w Plikach, kopia w obie strony, „Wysuń”
+  [ ] raport na pendrive — dział „Energia” mówi, ile wątków procesora, jakie turbo i profil laptopa ustawił plan
+
+0.30.0 BETA, 0.30.2 BETA, 0.31.0 BETA, 0.32.0 BETA (z nią 0.31.5 BETA), 0.32.4 BETA (z nią 0.32.2 i 0.32.3 BETA), 0.32.8 BETA (z nią 0.32.6 i 0.32.7 BETA), 0.32.10 BETA, 0.32.12 BETA, 0.33.1 BETA (z nią 0.33.0 BETA) i 0.33.4 BETA (z nią 0.33.3 BETA) właściciel sprawdził na laptopach przed przeniesieniem do Głównej. Zostaje:
+  [ ] VirtualBox, nowa maszyna z ISO bez zmieniania kart: ekran powitalny z wyborem języka, sieć, dźwięk próby; Przeglądarka mówi, że
+      nie ma jej na płycie. Do sprawdzenia przy okazji: obraz USB jako dysk maszyny z „Enable Nested VT-x/AMD-V” i przeglądarka w niej
+  [ ] raport na pendrive: „W+X mappings: passed” i wiersz „microcode: … revision …”
+
+Uśpienie właściciel potwierdził przed przeniesieniem 0.29.0 BETA i 0.29.8 BETA do Głównej (2026-12-24). Zostaje to, czego nie widać od razu:
+  [ ] Noc na baterii: ile procent ubyło (dobrze: do ok. 1 % na godzinę w S0ix, mniej w S3). Ustawienia → Bateria pokazują ostatni
+      sen i najgłębszy stan. Gdy ubyło dużo — raport na pendrive.
+  [ ] Sen z baterią poniżej 5 %: laptop sam się budzi i wyłącza, zanim bateria padnie.
+  [ ] Uśpiony laptop w torbie z zamkniętą pokrywą: nie grzeje się; mysz USB ani sieć go nie budzą.
+  [ ] Obraz po długim śnie (cała noc). Gdyby ekran został czarny: jedno naciśnięcie przycisku zasilania w ciągu 10 s włącza go od
+      nowa, a potem raport na pendrive — log mówi, co obudziło komputer i czy karta pokazała klatkę („obudziło: …”, „obraz wrócił po …”).
+
+
+5. OTWARTE DECYZJE I DZIAŁANIA
+------------------------------------
+
+Do decyzji:
+    (nic nie czeka)
+
+Ustalenia właściciela, które obowiązują (szczegóły w ADR-ach i docs/WYGLAD.md):
+  - styl: minimalistyczno-ciepły (Claude/Anthropic); pulpit jak w Windows 11, pasek na dole, wyśrodkowany; na górze
+    dźwięk, bateria, zegar; ekran hasła „Zegar” z losową tapetą; pulpit „Kafelki” w kolorach motywu; znak C1 „Warstwy”;
+  - jedno konto na komputer; hasło opcjonalne (zapomniane = nowe konto, dane przepadają); bez hasła dane zaszyfrowane,
+    ale bez ochrony przed kradzieżą nośnika;
+  - X230 (8 GB) to maszyna testowa — szybka grafika i gry celują w nowszy sprzęt; dane na pendrivie albo, po
+    instalacji, na całym dysku (instalator może usuwać inne dane, ADR 0018) albo obok innego systemu w wolnym miejscu
+    (C1 nigdy nie zmienia cudzych partycji, Windows startuje domyślnie — ADR 0072, 0076);
+  - foldery jak w Windows (Pulpit, Dokumenty, Obrazy, Muzyka, Wideo, Pobrane); Kosz: 30 dni albo ręcznie;
+  - strefy: każda obca aplikacja w swojej mikro-maszynie, stała/jednorazowa, pełna izolacja/szybka grafika (ADR 0020);
+    wspólna strefa na drobne aplikacje (ADR 0024);
+  - kolejność techniczną planu ustala asystent (ADR 0011, 0035); decyzje produktowe (wygląd, zachowanie) — właściciel;
+  - przeglądarkę (Firefox w strefie) sprawdza właściciel na sprzęcie — CI jej nie testuje; jego zgłoszenia asystent
+    odtwarza na stanowisku na hoście (scripts/stanowisko.sh) i poprawia; lista „co sprawdzić” — punkt 4 przy każdym wydaniu;
+  - testy idą na PR-ze przed scaleniem; na main i beta CI tylko buduje ISO i obraz USB i tworzy wydanie; testy QEMU
+    w CI po kilka naraz (tyle, ile procesorów), nigdy wszystkie;
+  - poprawki jądra i przeglądarki wydaje robot sam, po pełnych testach; zatrzymanie: GitHub → Actions → „Robot C1:
+    system update” → Disable workflow (robot aplikacji: „Robot Store: app updates”); o instalację C1 zawsze
+    pyta;
+  - obce aplikacje tylko ze Sklepu C1 (bez pendrive'a); każda w swojej strefie, z ikoną w stylu C1, z pamięcią na start
+    ustaloną dla niej osobno (Discord 768 MiB); błąd robota przy aplikacji nie zatrzymuje wydań; zamkniętych aplikacji nie
+    rozpowszechniamy — strefa pobiera je od producenta (ADR 0064);
+  - dokumentacja pokazuje system takim, jaki jest: bez dawnej historii i bez starych list sprawdzeń, z uzasadnieniami w ADR-ach
+    (ADR 0067, 0095);
+  - README zmienia opiekun projektu albo asystent za jego zgodą; SECURITY pisze opiekun projektu.
+
+
+6. TYMCZASOWE (zasada czytelności 3 — każde z terminem; przegląd przy porządkach każdej wersji MINOR)
+---------------------------------------------------------------------------------------------------
+    Każde miejsce w kodzie ma komentarz `c1: tymczasowe — usunąć w <termin>` i jest wymienione tutaj;
+    scripts/sprawdz-czytelnosc.py (testy) pilnuje, żeby żadne nie zostało bez wpisu.
+
+    brak.
+
+
+7. OTWARTE DECYZJE TECHNICZNE (ADR — decyduje asystent, właściciel dostaje krótkie wyjaśnienie)
+---------------------------------------------------------------------------------------
+Brak. Podjęte wcześniej: docs/adr/README.md (spis wszystkich decyzji).

@@ -1,0 +1,187 @@
+/* C1 posrednik — the graphics broker (0.10.9 step 5, ADR 0049 pkt 2, 7; plan 0.10.9 T10–T15, S37–S41, S44).
+ *
+ * Fast graphics: the zone's own driver of the card (Mesa) builds the work; this service takes the requests of the bridge
+ * "native context" from ONE client — the VMM of its zone (one broker per zone, started and ended with it — nadzorca
+ * posrednik.c; step 6), nadzorca's question at boot ("can the card do it?" — the answer, then the end) or the test
+ * program — checks each field by field (c1_posr_<driver>.c) and only then gives it to the card.
+ * Arguments: the zone (0: nadzorca's question), "t" / "s": the test engine (no card; test image only — for the test
+ * program, or "s" for the test zone's VMM, 0.10.9 step 6), "k": the card (on request of the test
+ * program). fd 3 = the channel to the client (its UID checked: the zone's VMM, or UID 0 for nadzorca and the test
+ * program), fd 4 = the render node of the card (of a family C1 serves; nadzorca gives it only to the card's services) or
+ * /dev/null; for a family with a file per guest context fds 5..20 = the same render node once more for each of them.
+ * First message: POSR_UMIE — whether the card can keep the zones apart (the family's own checks), and its family (the
+ * requests' format: struct rodzina), then the family's numbers (POSR_CECHY); without it the broker ends (no fast graphics
+ * on that computer — X230). Then: the window (once), the shared memory of each guest context (step 6: one per process of
+ * the zone with the card open), streams of requests, buffers given resource numbers, shared (dma-buf for the VMM),
+ * released, fences waited for.
+ * Trust boundary: the client is hostile (the zone); the card's driver in the kernel is within its reach only through
+ * the checked requests, and the card keeps each client's work in its own address space. A context of ours that hangs
+ * the card ends the broker (exit C1_POSR_KONIEC_ZAWIESZENIE): fast graphics of this zone ends, not C1 (T15, S39).
+ * Sandbox: UID 110 (the question) or 500 + zone, no paths, seccomp: the base + the DRM ioctls of its card's family
+ * (nadzorca/ioctle_karty.h; no open, no memfd, no socket); memory: C1_POSR_PAMIEC for the card's buffers (0.20.0: a zone's broker — its third argument, a quarter of
+ * the computer's memory up to 4 GiB) + the code (profile.c).
+ * The log: numbers only — never a byte of a request. Documentation: docs/komponenty/posrednik.md. */
+#include <errno.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "c1_kanal.h"
+#include "c1_klatka.h"
+#include "c1_log.h"
+#include "c1_odbior.h"
+#include "c1_uslugi.h"
+#include "posrednik.h"
+
+const struct silnik *silnik;
+int zawieszona;
+static uid_t klient;
+static volatile uint8_t *okno;
+static unsigned long odrzucone;
+
+static void obsluz(const struct c1_komunikat *k, int fd)
+{
+    int r;
+    int32_t zrobione = 0;
+    switch (k->typ) {
+    case C1_KOM_POSR_OKNO:
+        r = okno != NULL || (okno = posr_mapuj(fd, C1_POSR_OKNO)) == NULL ? C1_POSR_BLAD_OKNO : 0;
+        break;
+    case C1_KOM_POSR_WSPOLNA:
+        r = posr_wspolna(k->obiekt, fd, (uint32_t)k->a);
+        break;
+    case C1_KOM_POSR_PROSBY:
+        r = okno == NULL ? C1_POSR_BLAD_OKNO : posr_prosby(okno + k->e, (uint32_t)k->a, k->obiekt, &zrobione);
+        break;
+    case C1_KOM_POSR_BLOB:
+        r = c1_posr_ob_przypnij(&obiekty, (uint32_t)k->d, (uint32_t)k->a, k->obiekt, c1_kom_u64(k->b, k->c));
+        break;
+    case C1_KOM_POSR_GOSC_KONIEC:
+        posr_gosc_koniec(k->obiekt);
+        r = 0;
+        break;
+    case C1_KOM_POSR_BUFOR:
+        r = posr_bufor(k->obiekt);
+        if (r == 0)
+            return; /* POSR_DMABUF is the answer */
+        break;
+    case C1_KOM_POSR_ZWOLNIJ:
+        r = posr_zwolnij(k->obiekt);
+        break;
+    default: /* POSR_PLOT (the checks let no other type of C1_KIER_DO_POSREDNIKA through): answered when done */
+        plot_czekaj((uint32_t)k->c, k->obiekt, c1_kom_u64(k->a, k->b));
+        return;
+    }
+    if (r != 0 && odrzucone++ % 100 == 0) /* numbers only, at most a line per 100 */
+        c1_log(TAG, "prośba %d (zasób %u, polecenie %u) odrzucona: %d, zrobione %d (odrzuconych: %lu)", k->typ, k->obiekt,
+               k->typ == C1_KOM_POSR_PROSBY ? posr_odrzucona : 0u, r, (int)zrobione, odrzucone);
+    wyslij(c1_komunikat_nowy(C1_KOM_POSR_WYNIK, k->obiekt, k->typ, r, zrobione,
+                             k->typ == C1_KOM_POSR_PROSBY ? (int32_t)posr_zgloszenia : 0,
+                             k->typ == C1_KOM_POSR_PROSBY ? (int32_t)posr_filmy : 0),
+           -1);
+    /* Coalesced fence on POSR_PROSBY (b = 1 + timeline): registered after POSR_WYNIK so POSR_PLOT_GOTOWY always
+     * follows POSR_WYNIK on the socket even when the timeline is already idle. */
+    if (k->typ == C1_KOM_POSR_PROSBY && k->b > 0 && !zawieszona)
+        plot_czekaj(k->obiekt, (uint32_t)(k->b - 1), c1_kom_u64(k->c, k->d));
+}
+
+/* At most NA_RAZ messages of the client per turn of the loop (0.16.5, W2): a stream of fences does not wait a whole
+ * poll() each, and the fences that are done still get their turn. 1: the client closed the channel. */
+#define NA_RAZ 16
+static int odbierz(void)
+{
+    for (int i = 0; i < NA_RAZ && !zawieszona; i++) {
+        struct c1_komunikat k;
+        int fd = -1;
+        enum c1_odbior_wynik w = c1_odbierz_komunikat(FD_KLIENT, klient, C1_KIER_DO_POSREDNIKA, &k, &fd);
+        if (w == C1_ODB_KONIEC)
+            return 1;
+        if (w == C1_ODB_JEST)
+            obsluz(&k, fd);
+        else if (w != C1_ODB_PUSTO && odrzucone++ % 100 == 0)
+            c1_log(TAG, "odrzucono komunikat od klienta (odrzuconych: %lu)", odrzucone);
+        if (fd >= 0)
+            close(fd); /* the window and the shared memory stay mapped */
+        if (w == C1_ODB_PUSTO)
+            break;
+    }
+    return 0;
+}
+
+static void petla(void)
+{
+    struct pollfd p[1 + C1_POSR_PLOTY_MAKS];
+    while (!zawieszona) {
+        int n;
+        p[0] = (struct pollfd){ FD_KLIENT, (short)(POLLIN | (wysylka_czeka() ? POLLOUT : 0)), 0 };
+        n = plot_deskryptory(p + 1, C1_POSR_PLOTY_MAKS);
+        if (poll(p, (nfds_t)(1 + n), -1) < 0) {
+            if (errno != EINTR)
+                c1_koniec(TAG, "poll: %s", strerror(errno));
+            continue;
+        }
+        if (p[0].revents & POLLOUT)
+            wysylka_pchnij(0);
+        plot_gotowe(p + 1, n);
+        if ((p[0].revents & (POLLIN | POLLHUP | POLLERR)) && odbierz()) {
+            c1_log(TAG, "klient zamknął kanał — koniec");
+            return;
+        }
+    }
+}
+
+/* The answer to "can the card do it": POSR_UMIE, and with a family that has them its numbers for the capset (POSR_CECHY). */
+static void powiedz(const struct posr_karta *k)
+{
+    int umie = k->stan == C1_POSR_KARTA_UMIE;
+    const int32_t *c = k->cechy;
+    wyslij(c1_komunikat_nowy(C1_KOM_POSR_UMIE, 0, k->stan,
+                             umie ? rodzina->nr : k->stan == C1_POSR_KARTA_NIE ? k->powod : 0, umie ? k->pci : 0,
+                             umie ? k->rewizja : 0, umie ? k->wersja : 0),
+           -1);
+    if (umie && c1_rodzina_kart(rodzina->nr)->cechy > 0)
+        wyslij(c1_komunikat_nowy(C1_KOM_POSR_CECHY, (uint32_t)rodzina->nr, c[0], c[1], c[2], c[3], c[4]), -1);
+}
+
+int main(int argc, char **argv)
+{
+    int strefa, test;
+    struct posr_karta k;
+    c1_klatka_w_usludze(TAG);
+    strefa = argc > 1 ? atoi(argv[1]) : -1;
+    test = argc > 2 && (strcmp(argv[2], "t") == 0 || strcmp(argv[2], "s") == 0); /* "s": for the test zone's VMM */
+    if (strefa < 0 || strefa > C1_STREFY_MAKS || (strefa == 0 && test))
+        c1_koniec(TAG, "złe argumenty");
+    if (argc > 3) { /* 0.20.0 (the GPU report, G2): the zone's card buffers, MiB (nadzorca: c1_posr_pamiec) */
+        char *kon;
+        long mib = strtol(argv[3], &kon, 10);
+        if (*kon != '\0' || mib < (long)(C1_POSR_PAMIEC >> 20) || mib > (long)(C1_POSR_PAMIEC_MAKS >> 20))
+            c1_koniec(TAG, "zły limit pamięci");
+        obiekty.limit = (uint64_t)mib << 20;
+    }
+    klient = strefa == 0 || (argc > 2 && strcmp(argv[2], "t") == 0) ? 0 : (uid_t)c1_strefa(strefa)->uid;
+    silnik = test ? &silnik_testowy : &silnik_karty;
+    k = posr_karta(strefa);
+    c1_log(TAG, "%s, strefa %d: %s (powód %d, karta 0x%04x rewizja %d, %s %d.%d.%d, bufory do %llu MiB)", silnik->nazwa,
+           strefa,
+           k.stan == C1_POSR_KARTA_UMIE  ? "szybka grafika możliwa"
+           : k.stan == C1_POSR_KARTA_NIE ? "karta nie oddziela stref"
+                                         : "brak karty",
+           k.powod, (unsigned)k.pci, k.rewizja, c1_rodzina_kart(rodzina != NULL ? rodzina->nr : 0)->sterownik,
+           k.wersja >> 16, k.wersja >> 8 & 0xff, k.wersja & 0xff,
+           (unsigned long long)((obiekty.limit != 0 ? obiekty.limit : C1_POSR_PAMIEC) >> 20));
+    powiedz(&k);
+    if (strefa == 0 || k.stan != C1_POSR_KARTA_UMIE)
+        return 0; /* nadzorca's question answered, or a card that cannot keep the zones apart */
+    petla();
+    wysylka_pchnij(1); /* the answers of the last fences (the client reads them until it ends) */
+    praca_koniec();
+    c1_log(TAG, "strefa %d: koniec (czekania na miejsce w kanale: %lu, najwięcej w kolejce: %lu, płoty bez miejsca: %lu)",
+           strefa, wysylka_czekala, wysylka_najwiecej, plot_pelno);
+    if (zawieszona) {
+        c1_log(TAG, "strefa %d: kontekst zawiesił kartę — koniec szybkiej grafiki tej strefy", strefa);
+        return C1_POSR_KONIEC_ZAWIESZENIE;
+    }
+    return 0; /* the buffers go back to the card with our end (the kernel closes the render node) */
+}

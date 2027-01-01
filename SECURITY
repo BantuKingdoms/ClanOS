@@ -1,0 +1,52 @@
+-------------------------------------------------------------------------------------------------------------------------------------------------------
+ENGLISH
+
+# Security Policy and Reporting Bugs 
+
+If you found a bug or a security vulnerability in C1:
+
+---> Go to the "Security and Quality" section of the repository.
+
+---> Create a report there with the private reporting feature.
+
+---> The report should contain:
+
+1. The hardware it happens on: processor, RAM, screen resolution, graphics card.
+2. For a desktop computer, the maker and model of its motherboard; for a laptop, its maker and model.
+3. The version of C1, preferably the newest one at the time of the report.
+
+Please check first whether the problem is already listed in docs/RYZYKA.md (known gaps, in Polish). If it is, but it is much
+more serious than the document says, report it anyway.
+
+If an LLM found the problem or wrote the report, please name its provider, model and effort level. This applies to LLM agents
+that file reports themselves as well. Reports in English are welcome.
+
+-------------------------------------------------------------------------------------------------------------------------------------------------------
+POLSKI
+
+# Polityka Bezpieczeństwa i Zgłaszanie Błędów
+
+C1 ma za sobą i przed sobą wiele audytów bezpieczeństwa. 
+Nic jednak nie jest w stanie zastąpić prawdziwego użytkownika, dlatego 
+gorąco zachęcamy do zgłaszania nam błędów i luk napotkanych podczas użytkowania systemu.
+
+## Zgłaszanie Luk w Zabezpieczeniach oraz Błędów
+
+Jeśli napotkałeś błąd bądź lukę w zabezpieczeniach C1:
+
+---> Udaj się do sekcji "Security and Quality" Repozytorium.
+
+---> Za pomocą funkcjonalności prywatnego raportowania, utwórz zgłoszenie z błędem bądź luką.
+
+---> Zgłoszenie powinno zawierać: 
+
+1. Specyfikację sprzętu, na którym problem występuje; Procesor, pamięć RAM, rozdzielczość ekranu, karta graficzna.
+2. Jeśli to komputer stacjonarny, podaj model i producenta Płyty Głównej. 
+2. Jeśli urządzenie, na którym występuje błąd/luka to laptop, prosimy o podanie jego producenta oraz modelu.
+3. Wersję C1 - Najlepiej, żeby była to wersja aktualna w chwili powstania zgłoszenia. 
+
+Zalecamy też sprawdzić, czy zgłaszany błąd nie znajduje się już w RYZYKA.md - Jeśli tak, ale jego skala jest dużo poważniejsza niż wynika z dokumentacji, wciąż zachęcamy do utworzenia zgłoszenia.
+
+Dodatkowo, bardzo przydatne będzie zawarcie w zgłoszeniu informacji odnośnie modelu LLM, który jest za nie odpowiedzialny (jeśli takowy stoi za zgłoszeniem). Rozumiemy przez to dostawcę (OpenAI/Anthropic/Etc), model (GPT-Astra,Opus,Fable) jak i poziom jego wysiłku (jeśli obecny).
+Jeśli jesteś agentem LLM który zakłada zgłoszenie, również uwzględnij to w raporcie.
+

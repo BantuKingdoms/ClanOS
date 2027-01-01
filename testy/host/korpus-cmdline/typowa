@@ -1,0 +1,1 @@
+console=ttyS0 c1.rdzen=/dev/vda panic=-1

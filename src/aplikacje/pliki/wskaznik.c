@@ -1,0 +1,349 @@
+/* C1 Pliki — the mouse and keys (split out of main.c in 0.8.2 step 6): the places on the left, the buttons, the list
+ * (a click, a double click), the menu under the right button, scrolling; keys for the list and for a new name.
+ * Part of Pliki (pliki.h). */
+#include <string.h>
+
+#include <linux/input-event-codes.h>
+
+#include "c1_jezyk.h"
+#include "c1_klawiatura.h"
+#include "c1_log.h"
+#include "c1_menu.h"
+#include "c1_teraz.h"
+#include "c1_uslugi.h"
+#include "pliki.h"
+
+#define DWUKLIK 0.45
+
+static struct {
+    uint32_t id;
+    double t;
+} klik;
+
+void klik_zapomnij(void)
+{
+    klik.id = 0;
+}
+
+int miejsce_pod(int32_t x, int32_t y)
+{
+    if (x < 8 || x >= BOK - 8)
+        return -1;
+    if (y >= NAV_Y && y < NAV_Y + C1_FOLDERY_MAKS * NAV_WIERSZ)
+        return (y - NAV_Y) / NAV_WIERSZ;
+    if (y >= KOSZ_Y && y < KOSZ_Y + NAV_WIERSZ)
+        return C1_FOLDERY_MAKS;
+    return y >= KOSZ_Y + NAV_WIERSZ && y < KOSZ_Y + (1 + pen_ile()) * NAV_WIERSZ
+               ? C1_FOLDERY_MAKS + (y - KOSZ_Y) / NAV_WIERSZ : -1;
+}
+
+int wysun_pod(int32_t x, int32_t y)
+{
+    int mj = miejsce_pod(x, y);
+    return mj > C1_FOLDERY_MAKS && x >= WYSUN_X && x < WYSUN_X + WYSUN_W ? pen_nr(mj - C1_FOLDERY_MAKS - 1) : 0;
+}
+
+int wiersz_pod(int32_t x, int32_t y)
+{
+    int i;
+    if (x < LISTA_X || x >= LISTA_X + LISTA_W || y < WIERSZE_Y)
+        return -1;
+    i = od_wiersza + (y - WIERSZE_Y) / WIERSZ;
+    return (y - WIERSZE_Y) / WIERSZ < wierszy_widac() && i < n_widok ? i : -1;
+}
+
+/* The program a double click opens file `w` with now, 0 for none. */
+static int czym_otworzyc(const struct c1_dok_wpis *w)
+{
+    return c1_dok_czym_otworzyc(w->typ, apl.k.ustawienia[C1_UST_OTWIERANIE + w->typ - 1],
+                                (uint32_t)apl.k.ustawienia[C1_UST_PROGRAMY]);
+}
+
+/* A folder: go into it; a file: its default application (Ustawienia → Aplikacje), or the footer says there is none
+ * (0.8.2 step 5: never nothing at all). */
+void otworz(uint32_t id)
+{
+    static char nic[96]; /* the footer keeps it */
+    const struct c1_dok_wpis *w = wpis_tu(id);
+    int a;
+    if (w == NULL || tu.kosz)
+        return;
+    if (w->rodzaj == C1_DOK_FOLDER && tu.pendrive) {
+        pendrive_wejdz(id);
+        return;
+    }
+    if (w->rodzaj == C1_DOK_FOLDER) {
+        przejdz((struct miejsce){ id, 0, 0 });
+        return;
+    }
+    a = czym_otworzyc(w);
+    zaznacz_jeden(id);
+    if (a != 0) {
+        otworz_plik_w(id, a);
+        return;
+    }
+    blad = c1_menu_czemu_nic(w->typ, nic, sizeof nic);
+    c1_log(TAG, "plik bez aplikacji (typ %d): komunikat w stopce", w->typ);
+}
+
+/* The files selected, each in its program as after a double click; the folders among them stay. Podgląd and Muzyka show
+ * one file at a time and find the others beside it by themselves: they get the first one. */
+void otworz_zaznaczone(void)
+{
+    static char nic[96];
+    int otwarte = 0, jeden[C1_RODZINY_MAKS + 1] = { 0 };
+    const struct c1_dok_wpis *bez = NULL; /* a file nothing opens */
+    if (tu.kosz || zazn.n > C1_MENU_OTWORZ_NARAZ)
+        return;
+    for (int i = 0; i < zazn.n; i++) {
+        const struct c1_dok_wpis *w = wpis_tu(zazn.id[i]);
+        int a = w != NULL && w->rodzaj == C1_DOK_PLIK ? czym_otworzyc(w) : 0, r;
+        if (w == NULL || w->rodzaj != C1_DOK_PLIK)
+            continue;
+        if (a == 0) {
+            bez = w;
+            continue;
+        }
+        r = a == C1_APL_PODGLAD || a == C1_APL_MUZYKA ? c1_typ_rodzina(w->typ) : 0;
+        if (r != 0 && jeden[r]++ > 0)
+            continue;
+        otworz_plik_w(w->id, a);
+        otwarte++;
+    }
+    if (otwarte == 0 && bez != NULL)
+        blad = c1_menu_czemu_nic(bez->typ, nic, sizeof nic);
+    c1_log(TAG, "otwierane zaznaczone pliki: %d z %d", otwarte, zazn.n);
+}
+
+/* Ctrl+click: one more or one less; Shift+click: from the last one clicked to this one (0.8.2 step 6). */
+static int klik_z_klawiszem(uint32_t id)
+{
+    if (apl.mody & C1_MOD_SHIFT)
+        c1_zazn_zakres(&zazn, kolejnosc_widoku(), n_widok, id, (apl.mody & C1_MOD_CTRL) != 0);
+    else if (apl.mody & C1_MOD_CTRL)
+        c1_zazn_przelacz(&zazn, id);
+    else
+        return 0;
+    zaznaczony = c1_zazn_jest(&zazn, id) ? id : zazn.n > 0 ? zazn.id[zazn.n - 1] : 0;
+    klik.id = 0;
+    pytanie = PYT_BRAK;
+    if (zaznaczony != 0)
+        szczegoly_zadaj(zaznaczony);
+    c1_log(TAG, "zaznaczone: %d", zazn.n);
+    return 1;
+}
+
+static void klik_w_liste(int i)
+{
+    uint32_t id;
+    double t = c1_teraz();
+    if (i < 0) { /* the empty part of the list */
+        if (!(apl.mody & (C1_MOD_CTRL | C1_MOD_SHIFT)))
+            zaznacz_jeden(0);
+        return;
+    }
+    id = wiersz_wpisu(i)->id;
+    if (klik_z_klawiszem(id))
+        return;
+    if (klik.id == id && t - klik.t < DWUKLIK) {
+        klik.id = 0;
+        otworz(id);
+        return;
+    }
+    klik.id = id;
+    klik.t = t;
+    zaznacz_jeden(id);
+    pytanie = PYT_BRAK;
+    szczegoly_zadaj(id);
+}
+
+/* The list moved by o rows (kept in range). */
+static void przesun_liste(int o)
+{
+    int w = wierszy_widac();
+    od_wiersza += o;
+    if (od_wiersza > n_widok - w)
+        od_wiersza = n_widok - w;
+    if (od_wiersza < 0)
+        od_wiersza = 0;
+}
+
+/* The scroll arrows under the list: a page up (left one) or down (right one). */
+static void strona(int32_t x)
+{
+    przesun_liste(x < LISTA_X + LISTA_W / 2 ? -wierszy_widac() : wierszy_widac());
+}
+
+static double t_log_listy;
+static int log_listy; /* the first row shown changed: to the log (the tests scroll by it) */
+
+/* apl.zegar: that row goes to the log at most twice a second — the latest one, a little later if need be. */
+int przewin_zegar(void)
+{
+    double zostalo = 0.5 - (c1_teraz() - t_log_listy);
+    if (!log_listy)
+        return -1;
+    if (zostalo > 0)
+        return (int)(zostalo * 1000) + 1;
+    c1_log(TAG, "lista przewinięta: od wiersza %d z %d", od_wiersza + 1, n_widok);
+    t_log_listy = c1_teraz();
+    log_listy = 0;
+    return -1;
+}
+
+/* The wheel or two fingers over the list (0.10.0 step 4): C1_WIERSZE_NA_ZABEK rows a notch. */
+void przewin(int32_t x, int32_t y, int32_t dx, int32_t dy)
+{
+    static int32_t reszta;
+    int bylo = od_wiersza;
+    (void)dx;
+    if (x < LISTA_X || x >= LISTA_X + LISTA_W || y < WIERSZE_Y)
+        return;
+    if (menu_otwarte())
+        menu_zamknij();
+    przesun_liste(c1_przewin_wiersze(&reszta, dy));
+    if (od_wiersza == bylo)
+        return;
+    najechany = wiersz_pod(x, y);
+    log_listy = 1;
+    c1_apl_odswiez(&apl);
+}
+
+void wskaznik(int rodzaj, int32_t x, int32_t y, int przycisk)
+{
+    struct c1_przycisk p[PRZYCISKI_MAKS], tp, pp, zp;
+    int n = przyciski(p), mj = -1, pr = -1, wr = -1, wg = 0, nt = 0, np = 0, nw = 0, nz = 0;
+    if (menu_wskaznik(rodzaj, x, y, przycisk))
+        return;
+    if (rodzaj == C1_WSK_RUCH && przec_ruch(x, y))
+        return; /* dragging: the pointer is the drag's */
+    if (rodzaj == C1_WSK_PUSZCZENIE && przycisk == C1_PRZYCISK_LEWY && przec_puszczenie(x, y))
+        return;
+    if (rodzaj != C1_WSK_WYJSCIE) {
+        mj = miejsce_pod(x, y);
+        pr = c1_przycisk_pod(p, n, x, y);
+        wr = wiersz_pod(x, y);
+        wg = x >= LISTA_X && x < LISTA_X + 32 && y >= SCIEZKA_Y && y < SCIEZKA_Y + 32;
+        nt = szczegoly_widac() && obraz_przycisk(&tp) && c1_przycisk_pod(&tp, 1, x, y) == 0;
+        np = przycisk_pustego(&pp) && c1_przycisk_pod(&pp, 1, x, y) == 0;
+        nw = wysun_pod(x, y);
+        nz = zapis_przycisk(&zp) && c1_przycisk_pod(&zp, 1, x, y) == 0;
+    }
+    if (nw != nad_wysun || nz != nad_przerwij || mj != nad_miejscem || pr != nad_przyciskiem || wr != najechany || wg != nad_w_gore || nt != nad_tapeta ||
+        np != nad_pustym) {
+        nad_pustym = np;
+        nad_wysun = nw;
+        nad_przerwij = nz;
+        nad_miejscem = mj;
+        nad_przyciskiem = pr;
+        najechany = wr;
+        nad_w_gore = wg;
+        nad_tapeta = nt;
+        c1_apl_odswiez(&apl);
+    }
+    if (rodzaj == C1_WSK_WCISNIECIE && przycisk == C1_PRZYCISK_LEWY && nw == 0)
+        przec_wcisniecie(x, y, wr, mj); /* maybe the start of dragging (przeciaganie.c) */
+    if (rodzaj == C1_WSK_WCISNIECIE && przycisk == C1_PRZYCISK_PRAWY && wr >= 0 && edycja.id == 0) {
+        uint32_t id = wiersz_wpisu(wr)->id;
+        if (!c1_zazn_jest(&zazn, id)) /* the row is selected (its details), then its menu (0.8.2 step 5); */
+            zaznacz_jeden(id);        /* one of many selected: the menu of all of them (step 6) */
+        zaznaczony = id;
+        klik.id = 0; /* never a part of a double click */
+        pytanie = PYT_BRAK;
+        blad = NULL;
+        szczegoly_zadaj(id);
+        menu_otworz(id, x, y);
+        c1_apl_odswiez(&apl);
+        return;
+    }
+    if (rodzaj != C1_WSK_PUSZCZENIE || przycisk != C1_PRZYCISK_LEWY)
+        return;
+    if (edycja.id != 0 && !(wr >= 0 && wiersz_wpisu(wr)->id == edycja.id))
+        skoncz_edycje(1); /* a click elsewhere keeps the new name, as in Windows */
+    if (nz)
+        zapis_anuluj();
+    else if (nw != 0)
+        pendrive_wysun(nw);
+    else if (mj > C1_FOLDERY_MAKS)
+        pendrive_otworz(pen_nr(mj - C1_FOLDERY_MAKS - 1));
+    else if (mj >= 0)
+        przejdz(mj == C1_FOLDERY_MAKS ? (struct miejsce){ 0, 1, 0 } : (struct miejsce){ (uint32_t)mj + 1, 0, 0 });
+    else if (pr >= 0)
+        wykonaj(rodzaje[pr]);
+    else if (wg)
+        w_gore();
+    else if (nt)
+        obraz_tapeta(zaznaczony);
+    else if (np)
+        wykonaj(B_NOWY);
+    else if (przewijanie_potrzebne() && x >= LISTA_X && x < LISTA_X + LISTA_W && y >= apl.wys - STOPKA - PRZEWIJANIE &&
+             y < apl.wys - STOPKA)
+        strona(x);
+    else if (x >= LISTA_X && x < LISTA_X + LISTA_W && y >= WIERSZE_Y)
+        klik_w_liste(wr);
+    c1_apl_odswiez(&apl);
+}
+
+static void klawisz_edycji(unsigned kod, unsigned mody)
+{
+    if (kod == KEY_ENTER || kod == KEY_KPENTER)
+        skoncz_edycje(1);
+    else if (kod == KEY_ESC)
+        skoncz_edycje(0);
+    else if (edycja.calosc && (c1_znak_klawisza(kod, mody) != 0 || kod == KEY_BACKSPACE || kod == KEY_DELETE)) {
+        edycja.calosc = 0; /* typing over the selected name */
+        edycja.dl = 0;
+        edycja.t[0] = '\0';
+        if (kod != KEY_BACKSPACE && kod != KEY_DELETE)
+            c1_pole_klawisz(edycja.t, &edycja.dl, C1_DOK_NAZWA - 1, kod, mody);
+    } else {
+        if (kod == KEY_LEFT || kod == KEY_RIGHT || kod == KEY_END || kod == KEY_HOME)
+            edycja.calosc = 0; /* the caret stays at the end: keep the name, add to it */
+        c1_pole_klawisz(edycja.t, &edycja.dl, C1_DOK_NAZWA - 1, kod, mody);
+    }
+}
+
+void klawisz(unsigned kod, int wartosc, unsigned mody)
+{
+    int skok = c1_zazn_wiersz_klawisza(kod, wiersz_zaznaczonego(), n_widok, wierszy_widac());
+    if (wartosc == 0)
+        return;
+    if (menu_otwarte()) { /* a key closes the menu (Esc: only that) */
+        menu_zamknij();
+        if (kod == KEY_ESC) {
+            c1_apl_odswiez(&apl);
+            return;
+        }
+    }
+    if (edycja.id != 0) {
+        klawisz_edycji(kod, mody);
+    } else if (skok >= 0) {
+        zaznacz_wiersz(skok);
+    } else if (kod == KEY_ENTER || kod == KEY_KPENTER) {
+        zazn.n > 1 ? otworz_zaznaczone() : otworz(zaznaczony);
+    } else if (kod == KEY_BACKSPACE) {
+        w_gore();
+    } else if (kod == KEY_A && (mody & C1_MOD_CTRL)) { /* Ctrl+A: everything shown (on the stick too: to import) */
+        c1_zazn_wszystko(&zazn, kolejnosc_widoku(), n_widok);
+        zaznaczony = zazn.n == 0 ? 0 : c1_zazn_jest(&zazn, zaznaczony) ? zaznaczony : zazn.id[0];
+        c1_log(TAG, "zaznaczone: %d", zazn.n);
+    } else if (kod == KEY_F2) {
+        zacznij_edycje();
+    } else if (kod == KEY_DELETE && (!tu.pendrive || pen_zapis())) {
+        wykonaj(tu.kosz || tu.pendrive ? B_NA_ZAWSZE : B_USUN); /* a stick has no Kosz: the question */
+    } else if (kod == KEY_ESC) {
+        pytanie = PYT_BRAK;
+    }
+    c1_apl_odswiez(&apl);
+}
+
+/* 0.11.0 step 5: Ctrl+V while renaming — the clipboard's text into the name (the whole name selected: replaced) */
+void wklej_nazwe(const char *t, size_t n)
+{
+    if (edycja.id == 0)
+        return;
+    if (edycja.calosc)
+        edycja.dl = 0, edycja.t[0] = '\0', edycja.calosc = 0;
+    c1_pole_wklej(edycja.t, &edycja.dl, C1_DOK_NAZWA - 1, t, n);
+    c1_apl_odswiez(&apl);
+}

@@ -1,0 +1,95 @@
+/* Host tests of the uevent parser (nadzorca, 0.6.0): kernel packets for input devices, partitions,
+ * batteries; rejected: udev packets, missing NUL, missing ACTION, bad characters, oversized values. */
+#include <stdio.h>
+#include <string.h>
+
+#include "uevent.h"
+#include "c1_test_host.h"
+
+/* Builds a packet from NUL-separated parts given as one string with '|' separators. */
+static size_t pakiet(char *buf, size_t maks, const char *opis)
+{
+    size_t n = strlen(opis), i;
+    if (n + 1 > maks)
+        return 0;
+    for (i = 0; i < n; i++)
+        buf[i] = opis[i] == '|' ? '\0' : opis[i];
+    buf[n] = '\0';
+    return n + 1;
+}
+
+int main(void)
+{
+    char b[1024];
+    struct c1_uevent u;
+    size_t n;
+
+    n = pakiet(b, sizeof b, "add@/devices/pci0000:00/0000:00:14.0/usb2/2-1/2-1:1.0/input/input7/event4|ACTION=add|"
+                            "DEVPATH=/devices/pci0000:00/0000:00:14.0/usb2/2-1/2-1:1.0/input/input7/event4|"
+                            "SUBSYSTEM=input|MAJOR=13|MINOR=68|DEVNAME=input/event4|SEQNUM=2071");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == 0 && u.akcja == C1_UE_DODANE && u.rodzaj == C1_UE_WEJSCIE &&
+           strcmp(u.devname, "input/event4") == 0 && u.partname[0] == 0);
+
+    n = pakiet(b, sizeof b, "add@/devices/pci0000:00/usb2/2-1/host6/target6:0:0/6:0:0:0/block/sdb/sdb2|ACTION=add|"
+                            "SUBSYSTEM=block|DEVNAME=sdb2|DEVTYPE=partition|PARTN=2|PARTNAME=C1-DANE|SEQNUM=9");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == 0 && u.rodzaj == C1_UE_DYSK && strcmp(u.devname, "sdb2") == 0 &&
+           strcmp(u.partname, "C1-DANE") == 0);
+
+    n = pakiet(b, sizeof b, "change@/devices/LNXSYSTM:00/PNP0C0A:00/power_supply/BAT0|ACTION=change|"
+                            "SUBSYSTEM=power_supply|POWER_SUPPLY_NAME=BAT0|POWER_SUPPLY_STATUS=Charging");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == 0 && u.akcja == C1_UE_ZMIANA && u.rodzaj == C1_UE_ZASILANIE);
+
+    n = pakiet(b, sizeof b, "remove@/devices/virtual/input/input9/event6|ACTION=remove|SUBSYSTEM=input|DEVNAME=input/event6");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == 0 && u.akcja == C1_UE_USUNIETE);
+
+    /* 0.12.0 step 1: a sound card's playback node (nadzorca/dzwiek.c) */
+    n = pakiet(b, sizeof b, "add@/devices/pci0000:00/0000:00:1b.0/sound/card0/pcmC0D0p|ACTION=add|SUBSYSTEM=sound|DEVNAME=snd/pcmC0D0p");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == 0 && u.akcja == C1_UE_DODANE && u.rodzaj == C1_UE_DZWIEK &&
+           strcmp(u.devname, "snd/pcmC0D0p") == 0);
+
+    n = pakiet(b, sizeof b, "bind@/devices/pci0000:00/x|ACTION=bind|SUBSYSTEM=pci");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == 0 && u.akcja == C1_UE_INNA && u.rodzaj == C1_UE_PCI);
+
+    n = pakiet(b, sizeof b, "add@/devices/pci0000:00/drm/card1|ACTION=add|SUBSYSTEM=drm|DEVNAME=dri/card1");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == 0 && u.akcja == C1_UE_DODANE && u.rodzaj == C1_UE_DRM);
+    n = pakiet(b, sizeof b, "add@/devices/pci0000:00/net/wlan0|ACTION=add|SUBSYSTEM=net");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == 0 && u.akcja == C1_UE_DODANE && u.rodzaj == C1_UE_SIEC);
+    n = pakiet(b, sizeof b, "change@/devices/virtual/rfkill/rfkill0|ACTION=change|SUBSYSTEM=rfkill");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == 0 && u.akcja == C1_UE_ZMIANA && u.rodzaj == C1_UE_RFKILL);
+    n = pakiet(b, sizeof b, "add@/devices/pci0000:00/backlight/amdgpu_bl1|ACTION=add|SUBSYSTEM=backlight");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == 0 && u.akcja == C1_UE_DODANE && u.rodzaj == C1_UE_PODSWIETLENIE);
+    n = pakiet(b, sizeof b, "add@/devices/virtual/misc/null|ACTION=add|SUBSYSTEM=misc");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == 0 && u.akcja == C1_UE_DODANE && u.rodzaj == C1_UE_NIEISTOTNE);
+
+    /* 0.33.0 (ADR 0134): MODALIAS for modular kernel driver loading */
+    n = pakiet(b, sizeof b, "add@/devices/pci0000:00/0000:00:14.0/usb1/1-2/1-2:1.0|ACTION=add|SUBSYSTEM=usb|"
+                            "MODALIAS=usb:v0BDAp8153d3000dc00dsc00dp00icFFiscFFip00in00");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == 0 && u.akcja == C1_UE_DODANE &&
+           strcmp(u.modalias, "usb:v0BDAp8153d3000dc00dsc00dp00icFFiscFFip00in00") == 0);
+    n = pakiet(b, sizeof b, "add@/devices/pci0000:00/0000:00:02.0|ACTION=add|SUBSYSTEM=pci|"
+                            "MODALIAS=pci:v00008086d00000166sv000017AAsd000021FAbc03sc00i00");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == 0 && u.rodzaj == C1_UE_PCI &&
+           strcmp(u.modalias, "pci:v00008086d00000166sv000017AAsd000021FAbc03sc00i00") == 0);
+
+    /* rejected */
+    n = pakiet(b, sizeof b, "libudev|ACTION=add|SUBSYSTEM=input");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == -1);                   /* udev's packet */
+    n = pakiet(b, sizeof b, "add@/x|SUBSYSTEM=input");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == -1);                   /* no ACTION */
+    n = pakiet(b, sizeof b, "add@/x|ACTION=add|SUBSYSTEM=input");
+    EXPECT(c1_uevent_parsuj(b, n - 1, &u) == -1);               /* last value without NUL */
+    EXPECT(c1_uevent_parsuj(b, 0, &u) == -1 && c1_uevent_parsuj(NULL, 5, &u) == -1);
+    n = pakiet(b, sizeof b, "add@x|ACTION=add");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == -1);                   /* path must start with '/' */
+    n = pakiet(b, sizeof b, "@/x|ACTION=add");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == -1);                   /* empty action in the header */
+    n = pakiet(b, sizeof b, "add@/x|ACTION=add|SUBSYSTEM=block|DEVNAME=../../etc|PARTNAME=C1 DANE");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == 0 && u.devname[0] == 0 && u.partname[0] == 0); /* bad characters dropped */
+    n = pakiet(b, sizeof b, "add@/x|ACTION=add|SUBSYSTEM=block|DEVNAME=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == 0 && u.devname[0] == 0); /* too long */
+    n = pakiet(b, sizeof b, "add@/x|ACTION=add|SUBSYSTEM=usb|MODALIAS=usb:bad space");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == 0 && u.modalias[0] == 0); /* control/space in modalias dropped */
+    n = pakiet(b, sizeof b, "add@/x|ACTION=add|SUBSYSTEM=usb|MODALIAS=usb:bad\x01" "ctrl");
+    EXPECT(c1_uevent_parsuj(b, n, &u) == 0 && u.modalias[0] == 0);
+    return C1_TEST_KONIEC("test_uevent");
+}

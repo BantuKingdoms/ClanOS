@@ -1,0 +1,106 @@
+/* C1 — music (0.17.5, ADR 0084): the limits and the formats shared by the music decoder (src/dekoder_muzyki), nadzorca,
+ * Muzyka and the tests.
+ *
+ * The music decoder (usługa "dekoder muzyki") turns one music file (MP3, FLAC, WAV, Ogg Vorbis — the types of family
+ * "muzyka" in C1_TYPY) into what Muzyka needs and ends (a new process for every file, as the picture decoder, ADR 0032).
+ * Muzyka never reads a byte of a music file itself: it passes the pieces skarbiec gives it on to the decoder unread.
+ * Two jobs (DEKM_UTWOR b):
+ *   OPIS — from the start of a file (C1_MUZ_OPIS_BAJTY): its description only — the tags (title, performer, album,
+ *          number, year) and what its headers say (the length when they say it); for the library. A large cover may stand
+ *          before the rest: the answer then says how many pieces it takes, and Muzyka asks once more with them (0.30.2)
+ *   GRAJ — the whole file: the description, then every sample: two channels, float interleaved (±1.0 the full scale: the
+ *          format F32 of the sound service's rings, c1_dzwiek.h — Muzyka copies them into its ring as they are). Not S16:
+ *          the sound service plays 24 bits where the card can (the owner: the quality of sound comes first), so a file of
+ *          24 bits reaches the card whole. The rate: the file's own when it is a row of C1_DZW_CZESTOTLIWOSCI — bit for
+ *          bit (0.30.0, ADR 0118) — else 48 kHz (c1_muz_czestotliwosc)
+ * The description travels in a sealed memfd of C1_MUZ_OPIS_REKORD bytes (c1_muz_opis_zapisz / _czytaj — every field
+ * checked by the receiver), the samples in a sealed memfd of exactly frames × C1_MUZ_RAMKA bytes. Tag texts come from a hostile
+ * file: valid UTF-8 without control characters (the decoder repairs them, Muzyka checks them again), never in a log. */
+#ifndef C1_MUZYKA_H
+#define C1_MUZYKA_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* The limits — one table (measured: docs/komponenty/dekoder_muzyki.md). Memory, not safety, sets them: the file, the
+ * samples it gives and the decoders' own work must fit in C1_MUZ_PAMIEC together; nadzorca makes the sandbox from the
+ * same numbers (profile.c). Muzyka keeps the samples of the track it plays (the profile of Muzyka: C1_MUZ_PROBKI_BAJTY
+ * more than an application). */
+#define C1_MUZ_MAKS_BAJTY (256u << 20)    /* the file (FLAC of 20 min in 24 bits / 96 kHz: ~200 MB) */
+#define C1_MUZ_MAKS_S 1200                /* the longest track Muzyka plays (20 min); longer: "Utwór jest za długi" */
+#define C1_MUZ_CZESTOTLIWOSC 48000        /* the lowest rate of the samples it gives (= C1_DZW_CZESTOTLIWOSC) */
+#define C1_MUZ_RAMKA 8                    /* one frame given: left and right, float each (= C1_DZW_FORMAT_F32) */
+#define C1_MUZ_MAKS_RAMEK ((uint32_t)C1_MUZ_MAKS_S * C1_MUZ_CZESTOTLIWOSC)
+#define C1_MUZ_PROBKI_BAJTY ((uint64_t)C1_MUZ_MAKS_RAMEK * C1_MUZ_RAMKA) /* 460 MB: 20 min of 48 kHz, 10 of 96, 5 of 192 */
+#define C1_MUZ_OPIS_BAJTY (1u << 20)      /* OPIS: the start of a file it reads — the first piece skarbiec gives (= C1_DOK_KAWALEK;
+                                           * the tags are at the start) */
+#define C1_MUZ_OPIS_KAWALKI 17            /* …and at most, for a file with a cover before its tags or its sound: the largest
+                                           * block of FLAC is 16 MiB; a larger start stays described by its first piece */
+#define C1_MUZ_PAMIEC (768u << 20)        /* the file + the samples + the work of the decoders */
+#define C1_MUZ_ZAPAS (64u << 20)          /* code, stacks, the memfd it gives */
+#define C1_MUZ_CZAS_CPU 300               /* s of processor time (20 min of 192 kHz: ~60 s on an X230 — the filter) */
+#define C1_MUZ_DLUGOSC_MAKS_MS 86400000u  /* the longest length a header may say (OPIS: a day; longer is "unknown") */
+/* GRAJ: the samples come in parts (DEKM_PROBKI), each its own sealed memfd — the first short (Muzyka plays at once),
+ * the others longer; the decoder goes on while the track plays (it decodes far faster than it plays) */
+#define C1_MUZ_CZESC_PIERWSZA_S 2u                        /* s, at the rate given */
+#define C1_MUZ_CZESC_RAMEK (30u * C1_MUZ_CZESTOTLIWOSC)   /* 30 s of 48 kHz: 11.5 MB (of 192 kHz: 7.5 s) */
+#define C1_MUZ_CZESCI_MAKS (C1_MUZ_MAKS_RAMEK / C1_MUZ_CZESC_RAMEK + 2)
+#define C1_MUZ_KANALY_MAKS 8              /* channels in a file it plays (more than two: the first two) */
+#define C1_MUZ_CZEST_MIN 8000             /* the sample rates of a file it plays */
+#define C1_MUZ_CZEST_MAKS 384000
+/* The rate GRAJ gives a file of `plik` Hz and `ramki` frames (0: unknown) at (0.30.0, ADR 0118): the highest row of
+ * C1_DZW_CZESTOTLIWOSCI the file's rate is a whole multiple of (its own; 352.8 and 384 kHz: half) whose samples fit in
+ * C1_MUZ_PROBKI_BAJTY; else 48 kHz. */
+uint32_t c1_muz_czestotliwosc(uint32_t plik, uint64_t ramki);
+
+/* The jobs (DEKM_UTWOR b) */
+enum { C1_MUZ_TRYB_OPIS = 1, C1_MUZ_TRYB_GRAJ = 2 };
+#define C1_MUZ_TRYB_MAKS 2
+
+/* Results of the decoder (DEKM_BLAD a) */
+#define C1_MUZ_BLAD_FORMAT (-50)     /* not music C1 reads */
+#define C1_MUZ_BLAD_USZKODZONY (-51) /* damaged or cut off */
+#define C1_MUZ_BLAD_DLUGI (-52)      /* longer than C1_MUZ_MAKS_S */
+#define C1_MUZ_BLAD_PAMIEC (-53)     /* it does not fit in the memory the decoder has */
+#define C1_MUZ_BLAD_MIN (-53)
+
+/* The description of a track. Texts: UTF-8, NUL-padded, "" when the file has none. */
+#define C1_MUZ_TEKST 128 /* bytes with the NUL */
+struct c1_muz_opis {
+    int typ;                  /* C1_TYP_* of the file (family "muzyka") */
+    int kanaly;               /* 0 unknown, 1..C1_MUZ_KANALY_MAKS */
+    int nr, rok;              /* 0 unknown, 1..9999 */
+    int bity;                 /* the bits of a sample of a lossless file (FLAC, WAV PCM: 8..32); 0 — lossy or unknown */
+    uint32_t ms;              /* the length, 0 unknown (OPIS from a header; GRAJ: of the samples given) */
+    uint32_t czestotliwosc;   /* 0 unknown, C1_MUZ_CZEST_MIN..C1_MUZ_CZEST_MAKS */
+    char tytul[C1_MUZ_TEKST], wykonawca[C1_MUZ_TEKST], album[C1_MUZ_TEKST];
+};
+/* Bytes (little-endian): "K1M1" 0, typ 4, kanaly 5, nr 6 (u16), rok 8 (u16), bity 10, 0 11, ms 12 (u32), czestotliwosc
+ * 16 (u32), 0 20 (u32), tytul 24, wykonawca 152, album 280. */
+#define C1_MUZ_OPIS_REKORD 408
+_Static_assert(24 + 3 * C1_MUZ_TEKST == C1_MUZ_OPIS_REKORD, "c1_muz_opis: layout");
+void c1_muz_opis_zapisz(const struct c1_muz_opis *o, uint8_t b[C1_MUZ_OPIS_REKORD]);
+/* Checks every field (the magic, ranges, zeros, each text: valid UTF-8, no control character, NUL-padded) — 0, or -1
+ * with `o` zeroed. */
+int c1_muz_opis_czytaj(const uint8_t *b, size_t n, struct c1_muz_opis *o);
+/* A text from a file made a text of the description: `s` of `n` bytes in `kodowanie` (C1_MUZ_KOD_*) into `out`
+ * (C1_MUZ_TEKST bytes): invalid sequences and control characters become a space, spaces at the ends and doubled ones
+ * go, cut on whole letters; "" when nothing is left. Its length. */
+enum { C1_MUZ_KOD_UTF8 = 0, C1_MUZ_KOD_LATIN1 = 1, C1_MUZ_KOD_UTF16LE = 2, C1_MUZ_KOD_UTF16BE = 3 };
+size_t c1_muz_tekst(const uint8_t *s, size_t n, int kodowanie, char out[C1_MUZ_TEKST]);
+
+/* The quality of a file, as Apple Music shows it (0.17.5, the owner's wish): a badge next to the track — of the file, not
+ * of what the card plays now (Muzyka says it next to the badge: "96 → 48 kHz"). X(NAME, number, the badge, the least bits, the least rate
+ * in Hz). The first row a description reaches wins (from the top); none: no badge. Only lossless files have `bity`. */
+#define C1_MUZ_JAKOSCI(X)                                       \
+    X(HIRES, 2, "Hi-Res Lossless", 24, 48001)  /* 24 bits and more above 48 kHz (Apple: 88.2..192 kHz) */ \
+    X(LOSSLESS, 1, "Lossless", 16, C1_MUZ_CZEST_MIN) /* CD and better: 16 bits and more */
+#define C1_X_MUZ_JAKOSC(n, nr, ...) C1_MUZ_JAKOSC_##n = nr,
+enum { C1_MUZ_JAKOSC_BRAK = 0, C1_MUZ_JAKOSCI(C1_X_MUZ_JAKOSC) };
+int c1_muz_jakosc(const struct c1_muz_opis *o);   /* C1_MUZ_JAKOSC_* */
+const char *c1_muz_jakosc_nazwa(int jakosc);       /* the badge; NULL for BRAK and outside */
+
+/* "3:07", "1:02:15" — the length of `ms` milliseconds (0: "–") into `t` (at least 12 bytes). */
+void c1_muz_czas(uint32_t ms, char *t, size_t n);
+
+#endif

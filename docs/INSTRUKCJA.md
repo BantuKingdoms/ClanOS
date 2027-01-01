@@ -1,0 +1,251 @@
+# Clan C1 — instrukcja
+
+Jak uruchomić C1 w maszynie wirtualnej i na laptopie, zainstalować go, aktualizować, włączyć Secure Boot z kluczem C1,
+zbudować i przetestować. Opis projektu i polityka bezpieczeństwa: [`README.md`](../README.md)
+(po angielsku: [`README.md`](../README.md)), [`SECURITY`](../SECURITY). Plan i testy na sprzęcie: [`DO_ZROBIENIA.txt`](DO_ZROBIENIA.txt).
+
+## Co już jest (0.33.5)
+- **Gdzie działa:** maszyna wirtualna, pendrive i dysk laptopa. Sprawdzone laptopy: ThinkPad X230, Lenovo IdeaPad 110, ASUS ROG
+  Zephyrus G14 (2022). Instalator bierze cały dysk albo miejsce **obok Windowsa**; Windows zostaje.
+- **Język i wygląd:** polski albo angielski, strefa czasowa (34 strefy w Ustawienia → Data i czas, także dla przeglądarki i aplikacji ze Sklepu), motyw jasny albo ciemny, tapeta wbudowana albo z własnego zdjęcia, skala 75–150 %
+  (C1 dobiera ją do ekranu sam). Pismo chińskie, japońskie i koreańskie oraz emoji w oknach C1 i na stronach. Pulpit z ikonami, paskiem na dole, menu Start i paskiem na górze: sieć, bateria, jasność, dźwięk, zegar.
+- **Aplikacje C1:** Pliki, Notatki, Podgląd zdjęć (PNG, JPEG, GIF, BMP, WebP), Muzyka (MP3, FLAC, WAV, Ogg Vorbis, także Hi-Res),
+  Zegar z drugim miastem świata, Kalkulator, Zasoby, Ustawienia, Sklep, Instalator.
+- **Pliki:** foldery jak w Windows, Kosz, przeciąganie (także na okna Notatek, Podglądu i Muzyki), „Otwórz za pomocą”. Wszystko leży
+  zaszyfrowane na partycji C1-DANE.
+- **Pendrive'y i karty SD:** do czterech naraz, pod swoimi nazwami. C1 czyta FAT, exFAT i NTFS, otwiera pliki wprost i zapisuje na FAT i exFAT.
+- **Przeglądarka:** Firefox w osobnej mikro-maszynie, sesje Ogólna, Bank i Prywatna. Strony i filmy może rysować karta graficzna
+  (Intel od Gen9 do Meteor / Arrow Lake, Radeony zintegrowane i laptopowe). Pobrane pliki trafiają od razu do Plików.
+- **Sklep:** LibreOffice, Discord i Spotify, każde w swojej mikro-maszynie, z dostępem pokazanym przed instalacją i z własnymi aktualizacjami.
+- **Dźwięk:** głośność każdej sesji osobno, korektor, Clan Spatial Audio, słuchawki przejmują dźwięk same; mikrofon słyszy tylko to,
+  czemu użytkownik pozwoli, a C1 pokazuje wtedy znak na pasku.
+- **Bluetooth:** klawiatury, myszy, słuchawki i głośniki; znak na górnym pasku, parowanie w Ustawienia → Bluetooth.
+- **Powiadomienia:** nowa wersja C1, strony z Przeglądarki i Discord w prawym górnym rogu; lista pod dzwonkiem, „Nie przeszkadzać”, wybór źródeł w
+  Ustawienia → Powiadomienia.
+- **Sieć:** kabel, Wi-Fi (Intel, Qualcomm Atheros, MediaTek, Realtek, Ralink; także karty na USB) i internet z telefonu z Androidem po kablu USB.
+- **Laptop:** gładzik z powiększaniem dwoma palcami i gestami trzema palcami, plany zasilania, jasność, **uśpienie** (menu Start, pokrywa, przycisk zasilania), które pilnuje baterii; sterowniki kart i ich pliki ładują się z podpisanego obrazu `sterowniki.img` dopiero pod wykryty sprzęt.
+- **Bezpieczeństwo:** Secure Boot z kluczem C1, podpisane moduły jądra ładowane wyłącznie przez izolowany proces `ladowacz`, hasło tylko na ekranie zabezpieczeń (Ctrl+Alt+Del) i przy włączaniu, zgoda na nową
+  klawiaturę i kartę sieciową z USB, klucz do danych poza pamięcią na czas snu, podpisane aktualizacje z możliwością powrotu, tryb ratunkowy.
+
+**Czego jeszcze nie ma:** Rozmów głosowych na stronach (Meet, Teams), kamery, dźwięku przez HDMI, USB
+i mikrofonu słuchawek Bluetooth, większości kart Wi-Fi Broadcom i nowszych Qualcomm (WCN6855, WCN7850), internetu z iPhone'a po kablu, głośników ze wzmacniaczami Cirrus, hibernacji, usypiania po
+bezczynności, zapisu na pendrive'y NTFS. Pełna lista: [`DO_ZROBIENIA.txt`](DO_ZROBIENIA.txt), punkt 3. Wygląd: [`WYGLAD.md`](WYGLAD.md).
+
+## Uruchom w maszynie wirtualnej
+1. Pobierz obraz: **Releases** → najnowsze `c1-vX.Y.Z` → plik `c1-X.Y.Z.iso` (bez przeglądarki i bez dodatkowego obrazu
+   sterowników sprzętowych — C1 nie ma napędu CD; maszyny wirtualne działają na sterownikach wbudowanych, a przeglądarka
+   i `sterowniki.img` są na pendrive'ie i dysku).
+   (Albo Actions → „C1 build and tests” → ostatnie zielone uruchomienie → Artifacts → `c1-<wersja>-obraz`.)
+2. **VirtualBox** (zalecany): Nowa maszyna → typ *Other Linux (64-bit)*, bez dysku twardego.
+   - Pamięć: **1024 MB**, procesory: **2**.
+   - Mysz i klawiatura działają od razu. Urządzenie wskazujące może być myszą PS/2 albo tabletem USB (System → Płyta główna);
+     z tabletem kursora nie trzeba „łapać”.
+   - „Włącz EFI” może być włączone albo nie.
+   - Ekran: kontroler **VMSVGA**, pamięć wideo **64 MB lub więcej** (większe rozdzielczości
+     potrzebują więcej pamięci karty). Rozdzielczość wybiera się w C1:
+     **Ustawienia → Ekran** (tam też wielkość interfejsu — „Skala”; w maszynie wirtualnej C1 dobiera zwykle 100 %). Gdyby przy VMSVGA obraz w ogóle się nie pojawił, zmień kontroler na
+     **VBoxSVGA** — wtedy C1 użyje obrazu z firmware (z EFI tylko 1024×768; większy:
+     `"C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" setextradata "NAZWA MASZYNY" VBoxInternal2/EfiGraphicsResolution 1920x1080`).
+   - Pamięć masowa: napęd optyczny → wybierz pobrany plik ISO. Sieć i dźwięk działają
+     na domyślnych kartach VirtualBoksa (także przy typie *Other/Unknown*); można je wyłączyć.
+   - Przeglądarki, aplikacji ze Sklepu ani obrazu dodatkowych sterowników sprzętu z ISO nie ma: ich obrazy leżą obok systemu
+     na pendrive'ie albo dysku, a C1 nie czyta płyt. Wtedy C1 działa na sterownikach wbudowanych (wystarczających maszynom
+     wirtualnym), a przy Przeglądarce pokaże okienko, że jej tu nie ma.
+   - **Przeglądarka w maszynie wirtualnej** wymaga obrazu na pendrive'a zamiast ISO: rozpakuj `c1-X.Y.Z-usb.img.xz`, zamień
+     go na dysk (`VBoxManage convertfromraw c1-X.Y.Z-usb.img c1.vdi`) i podłącz jako dysk SATA. C1 startuje wtedy po polsku
+     od razu na pulpit, a język zmienisz w Ustawieniach. Włącz też wirtualizację w samej maszynie: System → Procesor →
+     „Enable Nested VT-x/AMD-V” (gdy pole jest szare: `VBoxManage modifyvm "NAZWA MASZYNY" --nested-hw-virt on`).
+     Przeglądarki w samym VirtualBoksie jeszcze nie sprawdziliśmy; najpewniej działa na prawdziwym komputerze.
+3. Uruchom. Po kilku sekundach pojawi się ekran powitalny (najpierw wybór języka), a po nim pulpit. Z myszą PS/2 kliknij w okno maszyny, żeby ją „złapać”
+   (prawy Ctrl ją uwalnia). Polskie znaki: prawy Alt + litera (np. prawy Alt + a = ą).
+4. Wyłączenie: znak C1 na dolnym pasku → **Wyłącz**.
+
+Działa też w VMware (UEFI lub BIOS) i QEMU/virt-manager (karta `std` lub `virtio`; nie `vmware` —
+sterownik VMware nie działa z tą kartą QEMU); Hyper-V — jeszcze nie.
+
+## Uruchom na laptopie; z pendrive'a, z zapisem danych
+Na pendrive jest osobny obraz: **`c1-X.Y.Z-usb.img.xz`** (Releases). Ma miejsce na dane użytkownika
+(ustawienia, notatki) — **zaszyfrowane, na tym samym pendrivie**. Bez decyzji użytkownika C1 **niczego nie
+zapisuje na dysku laptopa** — zmienia go tylko Instalator (punkt 7). Pendrive zostanie w całości nadpisany.
+1. Nagraj `c1-X.Y.Z-usb.img.xz` na pendrive (≥ 2 GB): w Windowsie **Rufus** → wybierz plik
+   (Rufus sam rozpakuje .xz; jeśli zapyta — tryb obrazu DD) → Start. Albo balenaEtcher.
+   (Obraz `.iso` też zadziała z pendrive'a, ale bez zapisu danych — po wyłączeniu wszystko znika,
+   a Ustawienia → Hasło piszą „Nie znaleziono miejsca na dane”. Sprawdzisz w Ustawieniach → Informacje:
+   „Dane: zaszyfrowane na nośniku C1”.)
+   Pendrive od pierwszego startu ma na dane całą swoją pojemność (ile zajęte, ile zostało: Ustawienia → Miejsce).
+2. Włącz laptop, wciskaj **F12** (inne laptopy: Esc, F8, F9 albo F11) i wybierz pendrive (USB HDD). Laptop startuje przez UEFI
+   (ThinkPad: Startup → **UEFI/Legacy Boot**: *Both* albo *UEFI Only*).
+   **Secure Boot może zostać włączony.** Gdy komputer nie zna jeszcze klucza C1, zamiast systemu pokaże się karta **„Jeszcze jeden
+   krok: klucz C1”** — sekcja „Secure Boot z kluczem C1” niżej prowadzi przez nią krok po kroku. Wersje deweloperskie (bez podpisu
+   wydania) wymagają wyłączonego Secure Boot.
+3. Po kilku sekundach pojawia się **ekran powitalny**: wybierz język (polski albo angielski), motyw (jasny albo ciemny) i to, co dalej —
+   *Zainstaluj C1* (Instalator otwiera się od razu w tym samym miejscu; punkt 7) albo *Używaj z pendrive'a*. Po drodze karta
+   **„Twój komputer”** mówi, co C1 tu widzi — procesor, karty graficzne, pamięć, dyski, Secure Boot i TPM — i czy będzie szybka
+   grafika. Potem jest pulpit. Przy
+   następnym starcie tego samego pendrive'a C1 już nie pyta; zainstalować go można w każdej chwili Instalatorem z menu Start.
+   Klawiatura, TrackPoint, gładzik (ruch, kliknięcia, przewijanie i powiększanie
+   dwoma palcami; trzy palce w górę pokazują okna, w dół pulpit, w bok następne okno) i mysz USB z kółkiem powinny działać. Na górnym pasku przy głośniku — bateria
+   (procent; błyskawica, gdy podłączysz zasilacz — zmiana widoczna do 15 s; kliknięcie baterii — okienko z czasem
+   i poborem mocy). Obok baterii — **słońce**: kliknięcie otwiera okienko „Jasność” z suwakiem; jasność zmienisz też
+   w Ustawieniach → Ekran i klawiszami jasności (Fn) — na środku ekranu pokazuje się wtedy na chwilę pigułka ze słońcem.
+   C1 nie zejdzie niżej niż 5 %, żeby ekran nigdy nie zgasł; po ponownym uruchomieniu jasność jest taka, jaką zostawił
+   komputer. Na monitorze bez podświetlenia sterowanego przez komputer (i w maszynie wirtualnej) słońca nie ma. **Wielkość interfejsu** C1 dobiera sam do ekranu (skala automatyczna: X230 i IdeaPad — 100 %,
+   Zephyrus G14 — 150 %, bo ma dużo pikseli na małym ekranie). Inną wybierzesz w **Ustawieniach → Ekran → Skala**
+   (75, 100, 125 albo 150 %; skala za duża dla ekranu jest wyszarzona) — pulpit i okna C1 zmieniają się od razu, sesja
+   przeglądarki po ponownym otwarciu. **Odświeżanie** ekranu jest od początku największe, jakie podaje ekran (Zephyrus G14 —
+   120 Hz, X230 i IdeaPad — 60 Hz); mniejsze, które oszczędza baterię, wybierzesz w tym samym miejscu, obok rozdzielczości.
+4. Wyłączenie: znak C1 → **Wyłącz** (laptop sam się wyłączy), potem wyjmij pendrive.
+   **Uśpienie:** znak C1 → **Uśpij**, zamknięcie pokrywy albo krótkie naciśnięcie przycisku zasilania. Budzi klawisz, przycisk zasilania
+   albo otwarcie pokrywy; okna i sesje zostają takie, jakie były, a z hasłem C1 pyta o nie po pobudce. C1 pilnuje baterii: we śnie
+   zagląda do niej co jakiś czas, a przy 5 % wyłącza komputer czysto. Ile trwał ostatni sen i ile ubyło baterii — Ustawienia → Bateria.
+   Gdy po pobudce nic nie widać, naciśnij przycisk zasilania raz: C1 włączy ekran od nowa (drugie naciśnięcie usypia).
+   Pendrive'a, z którego C1 działa, nie wyjmuj we śnie. Przytrzymany przycisk zasilania wyłącza komputer jak dotąd.
+5. Zapis: zmień tapetę albo motyw (Ustawienia), napisz coś w Notatkach, wyłącz i uruchom ponownie —
+   wszystko powinno wrócić. Bez hasła dane są zaszyfrowane, ale ktoś z pendrive'em użytkownika może je
+   odczytać.
+6. Hasło (tylko na ekranie zabezpieczeń C1): **Ctrl+Alt+Del** → *Hasło* → wpisz hasło dwa razy → Zapisz
+   (przy pierwszym starcie C1 sam proponuje „Ustaw hasło”). Przy następnym włączeniu pokazuje się ekran hasła. **Zapomniane
+   hasło = nowe konto** (dane zaszyfrowane starym hasłem przepadają — trzeba nagrać pendrive od nowa). Okno, które w
+   środku pracy prosi o hasło C1, to podróbka — C1 pyta o nie tylko po Ctrl+Alt+Del i przy włączaniu.
+   **Gdy C1 nie wstaje**: przy starcie wciśnij **Esc** w pierwszej sekundzie (albo C1 sam pokaże menu po
+   dwóch nieudanych startach) → *Tryb ratunkowy*: *Uruchom poprzednią wersję* albo *Zapisz raport na pendrive* (pendrive
+   z FAT32 — raport dołącz do zgłoszenia na GitHubie). Gdy po starcie przez 90 s nic się nie pokaże (zostaje logo albo
+   czarny ekran), C1 sam zapisze raport na podłączony zwykły pendrive z FAT32.
+7. **Instalacja na dysk laptopa** (cały dysk): znak C1 → **Instalator** (albo od razu *Zainstaluj C1* na ekranie
+   powitalnym) → wybierz dysk; pod każdym jest napisane, co C1 może na nim zrobić → *Zainstaluj* (na dysku
+   z Windowsem: *Cały dysk* → *Dalej*) → wpisz **USUŃ** (po angielsku: **DELETE**) → *Usuń wszystko i zainstaluj*. **Wszystko na tym dysku zostanie usunięte** (Windows,
+   pliki). Po „Gotowe”: *Wyłącz komputer*, wyjmij pendrive, włącz laptop — C1 startuje z dysku (jeśli nie:
+   F12 → dysk), a zaszyfrowane dane użytkownika mają cały dysk. Język i motyw zostają takie jak
+   na pendrivie; innych danych z pendrive'a C1 nie przenosi (nowe konto). **Ustaw hasło** (punkt 6) — bez niego złodziej laptopa może odczytać dane. Dysk: co najmniej 4 GB (C1 zajmuje
+   3 GB na system i jego aktualizacje, reszta to dane).
+   **Instalacja obok Windowsa** (Windows zostaje; C1 bierze tylko wolne miejsce, najmniej 16 GB):
+   1. W Windowsie **zapisz klucz odzyskiwania BitLockera**, jeśli dysk jest zaszyfrowany: wyszukaj „Zarządzaj funkcją
+      BitLocker” → „Utwórz kopię zapasową klucza odzyskiwania” (albo konto Microsoft → urządzenia). Windows może raz o niego
+      poprosić po zmianach w ustawieniach komputera.
+   2. **Zrób miejsce:** prawy przycisk na Start → *Zarządzanie dyskami* → prawy przycisk na dysku C: → *Zmniejsz wolumin*
+      → wpisz, ile MB oddać (np. 40000 to ok. 40 GB) → *Zmniejsz*. Powstanie „Nieprzydzielone” miejsce — tego nie formatuj.
+      C1 nigdy sam nie zmniejsza Windowsa.
+   3. *Szybkie uruchamianie* Windowsa C1 nie przeszkadza (C1 nie czyta dysku Windowsa) — nie trzeba go wyłączać.
+   4. Uruchom C1 z pendrive'a → **Instalator** → wybierz dysk → *Zainstaluj* → **„Obok innych systemów”** → *Dalej* →
+      ustaw przełącznik **„Uruchamiaj C1 domyślnie”** (wyłączony: komputer startuje Windows jak dotąd, C1 wybiera się z menu
+      startowego) → *Zainstaluj*.
+   5. **Menu startowe:** przy włączaniu wciskaj **F12** (ThinkPad; inne: Esc, F8, F9 albo F11) → *Clan C1* albo *Windows
+      Boot Manager*.
+   Na dysku z C1 obok Windowsa Instalator proponuje też **„Od nowa w miejscu C1”** (Windows zostaje, dane C1 znikają) i
+   **„Usuń C1 z tego dysku”** (po wpisaniu USUŃ; miejsce wraca jako „Nieprzydzielone” — w Windowsie *Rozszerz wolumin*
+   je odzyska, a „Clan C1” znika z menu startowego). Jeden C1 na dysk.
+   **Aktualizacja przez sieć:** C1 na dysku sam sprawdza (po połączeniu z internetem i co 6 godzin), pobiera
+   nową wersję i mówi o niej powiadomieniem „Jest nowa wersja C1” w prawym górnym rogu — instaluje dopiero po *Zainstaluj*; pobrana wersja
+   czeka 20 minut, zanim C1 ją zaproponuje (gdyby ktoś przejął konto C1 na GitHubie, jest czas, żeby ją zatrzymać).
+   Wszystko w **Ustawieniach → Aktualizacje**: *Sprawdź teraz*, *Sprawdzaj sam*, *Wróć do poprzedniej wersji*. C1 uruchomiony z pendrive'a powie tylko,
+   że jest nowsza wersja — nagraj nowy pendrive.
+   Nowe wersje wydaje opiekun projektu (nowe funkcje) albo robot na GitHubie (poprawki bezpieczeństwa jądra i przeglądarki, z opisem
+   „Ta aktualizacja zawiera istotne poprawki dotyczące bezpieczeństwa i jakości.”) — każda przechodzi pełne testy
+   i jest podpisana kluczem C1; C1 przyjmie tylko taką.
+   **Gałąź aktualizacji (Główna i Beta):** w **Ustawieniach → Aktualizacje** można wybrać gałąź **Główna** (domyślna,
+   zalecana — stabilne wydania i poprawki robota) albo **Beta** (nowe funkcje wcześniej, wersje z dopiskiem „BETA”, mogą
+   mieć błędy). Przejście z Bety z powrotem na Główną nie cofa wersji: C1 zostaje przy obecnej wersji Beta z wyjaśnieniem,
+   aż Główna wyda nowszą (szybciej można użyć *Wróć do poprzedniej wersji*, jeśli poprzednia była z Głównej). Gdyby zmiany
+   na gałęzi Beta zostały odrzucone, opiekun projektu wydaje **wydanie powrotu** (kod Głównej z kolejnym numerem) — laptopy
+   na Becie wracają wtedy do kodu Głównej zwykłą aktualizacją, bez utraty danych. Procedury przeniesienia do Głównej,
+   wyrzucenia Bety, cofnięcia pojedynczej Bety i pilnej poprawki: [`aktualizacja.md`](komponenty/aktualizacja.md#procedury-gałęzi-beta-adr-0090),
+   [`robot.md`](komponenty/robot.md#procedury-gałęzi-beta-i-rola-robota-0220-krok-8-adr-0090).
+   **Aktualizacja z pendrive'a** (C1 na dysku bez internetu): nagraj nowszy `c1-…-usb.img.xz` na pendrive, **uruchom C1
+   z dysku** (bez F12), podłącz pendrive, **Ustawienia → Aktualizacje** → *Zaktualizuj C1 na dysku do …*. Wymienia tylko
+   system — dane użytkownika zostają.
+   C1 sprawdza odcisk i podpis systemu i nie pozwoli wrócić do starszej wersji (dlatego lepiej startować z dysku: wtedy
+   sprawdza system użytkownika, a nie kod z pendrive'a).
+   Nowa wersja trafia **obok** obecnej (A/B): po restarcie startuje na próbę, a gdyby nie wystartowała — wraca
+   poprzednia, a C1 napisze o tym w okienku na pulpicie i w Ustawieniach → Aktualizacje. Aktualizacja wymienia też pliki
+   startowe (shim, GRUB) — bezpiecznie, nawet gdy w trakcie zabraknie prądu.
+8. **Przeglądarka**: menu Start → **Przeglądarka** — prawdziwy Firefox w osobnej maszynie (strefie).
+   **Najpierw raz włącz wirtualizację w BIOS-ie:** X230 — F1 → Security → Virtualization → „Intel Virtualization
+   Technology” i „Intel VT-d Feature”: *Enabled*; IdeaPad 110 — F2 → Configuration → „Intel Virtual Technology”:
+   *Enabled*; laptopy ASUS z procesorem AMD (np. Zephyrus) — F2, tryb zaawansowany (F7) → Advanced → „SVM Mode”
+   (bywa w „CPU Configuration”): *Enabled*; F10 zapisuje. Bez tego C1 powie, że przeglądarka nie może ruszyć. Sesje
+   (okienko „Którą sesję otworzyć?” po kliknięciu Przeglądarki): **Ogólna** i **Bank** pamiętają zalogowania, zakładki i historię (zaszyfrowane
+   w danych C1), **Prywatna** zapomina wszystko po zamknięciu. Ustawienia → **Przeglądarka**: pamięta / zapomina, zmiana
+   nazwy, „Wyczyść dane…”. **Pamięć:** sesja bierze tyle pamięci, ile w tej chwili potrzebuje (najwyżej pamięć
+   komputera minus 768 MB na 4 GB albo 1 GB na 8 GB, które C1 zostawia sobie), a nieużywaną oddaje C1 sama po kilku
+   sekundach; na 4 GB zmieszczą się dwie lekkie sesje naraz. Gdy pamięci zaczyna brakować, C1 najpierw zabiera ją
+   sesjom w tle, potem pokazuje okienko „Mało pamięci” z sesjami i „Zamknij”; ile używa każda sesja — w Zasobach.
+
+## Klucz podpisu (opiekun repozytorium, jednorazowo)
+Wydania C1 podpisuje GitHub kluczem, który zna tylko właściciel repozytorium (i GitHub). **Klucz nie trafia nigdzie
+indziej — ani do repozytorium, ani do rozmowy z asystentem.**
+1. W Windowsie otwórz **PowerShell** i wklej (generuje 32 losowe bajty):
+   `$b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)`
+2. Skopiuj wynik (44 znaki, kończy się `=`). Zapisz go też w bezpiecznym miejscu (menedżer haseł) —
+   bez niego nie da się wydać aktualizacji, którą przyjmie zainstalowany C1.
+3. GitHub → repozytorium projektu → **Settings** → **Environments** → **New environment** → nazwa `release-signing` → **Configure environment**
+   (gdy już jest na liście, wystarczy ją otworzyć).
+4. **Deployment branches and tags** → **Selected branches and tags** → **Add deployment branch or tag rule** → `main`, potem tak samo `beta`.
+   Od tej chwili klucz dostają tylko wydania, nigdy PR (ADR 0125).
+5. Niżej **Environment secrets** → **Add environment secret**: Name `C1_KLUCZ_PODPISU`, Value: wklejony wynik → **Add secret**.
+6. Jeśli klucz był dotąd sekretem całego repozytorium: gdy na Głównej jest C1 0.31.0 albo nowszy, usuń stary wpis (**Settings** → **Secrets and
+   variables** → **Actions** → **Repository secrets** → `C1_KLUCZ_PODPISU` → kosz). Sprawdzenie: **Actions** → **Daily announcement** → **Run
+   workflow** na `main` kończy się na zielono.
+7. Następne wydanie będzie podpisane (opis wydania: „System: podpisane kluczem C1”). Zainstaluj je
+   **od nowa** albo zaktualizuj — od tej chwili zainstalowany C1 przyjmie tylko wersje podpisane tym kluczem.
+   Ten sam sekret daje też klucz do Secure Boot — nic więcej nie trzeba.
+
+## Secure Boot z kluczem C1
+Z włączonym Secure Boot laptop uruchomi tylko C1 podpisany kluczem C1 — podmieniony albo uszkodzony system nie wstanie. Komputery
+znają fabrycznie tylko klucze Microsoftu, więc klucz C1 dopisuje się raz. Robi to człowiek przy klawiaturze; C1 nie może tego zrobić sam.
+
+**Przy pierwszym starcie (pendrive, płyta albo dysk), Secure Boot włączony:**
+1. Pokazuje się karta C1 **„Jeszcze jeden krok: klucz C1”** z tymi samymi krokami, co tutaj (klawisz **L** zmienia język). Naciśnij **Enter**.
+2. Otwiera się niebieski **MokManager** (jest tylko po angielsku): w ciągu 10 sekund naciśnij dowolny klawisz. Potem strzałkami: **Enroll key from disk** → Enter → pozycja **C1-EFI**
+   → Enter → **C1.cer** (pierwszy na liście) → Enter.
+3. **Continue** → **Yes** → na końcu **Reboot**.
+4. Komputer startuje jeszcze raz i C1 uruchamia się normalnie. Karta już nie wraca — także przy następnych wersjach.
+
+Gdy nie zdążysz w 10 sekund, karta pokaże się znowu. Klawisz **B** otwiera ustawienia BIOS-u, **W** wyłącza komputer.
+
+**Zamiast karty jest błąd firmware'u** („Secure Boot Violation”, „Invalid signature”): komputer nie ufa nawet programowi startowemu
+Linuksa. Na części nowszych laptopów (ThinkPady, „Secured-core”) trzeba włączyć w BIOS-ie **Allow Microsoft 3rd Party UEFI CA**; na
+starszych, gdzie tej opcji nie ma, wyłączyć Secure Boot, uruchomić C1 i dopisać klucz tak, jak niżej.
+
+**Z działającego C1** (Secure Boot jeszcze wyłączony): menu Start → **Instalator** → na dole **Secure Boot…** → **Przygotuj klucz C1**
+→ **Uruchom ponownie**. Na niebieskim ekranie w ciągu 10 sekund naciśnij klawisz → **Enroll MOK** → **Continue** → **Yes** → hasło
+**clan** → **Reboot**. Potem włącz Secure Boot w BIOS-ie. Instalator → Secure Boot… pokaże „włączony, klucz C1: wpisany”.
+
+**BitLocker:** jeśli obok jest Windows zaszyfrowany BitLockerem, zmiana ustawień Secure Boot może sprawić, że zapyta o *klucz
+odzyskiwania* — miej go pod ręką (konto Microsoft → urządzenia) albo wstrzymaj w Windowsie ochronę BitLocker.
+
+## Zgłaszanie błędów
+Luki w zabezpieczeniach — prywatnie, zgodnie z [`SECURITY`](../SECURITY). Pozostałe uwagi: **Issues → New issue**
+(szablony: *Feedback z testu*, *Błąd*, *Pomysł*). Do zgłoszenia warto dołączyć wersję C1, model laptopa, wersję BIOS-u
+i raport z Ustawień → Informacje → „Zapisz raport na pendrive”. Co sprawdzić w nowej wersji: lista
+w [`DO_ZROBIENIA.txt`](DO_ZROBIENIA.txt), punkt 4.
+
+## Jak sprawdzić testy bez instalowania niczego
+Każda zmiana w systemie przechodzi pełne testy na GitHubie, zanim trafi do `beta` albo `main`:
+
+1. Zakładka **Pull requests** → zamknięty PR → zakładka **Checks** (albo **Actions** → „C1 build and tests” → przebieg
+   z gałęzi PR-a).
+2. Zielony ✔ = system się zbudował i przeszedł wszystkie testy (logi i zrzuty ekranu w artefakcie `c1-<wersja>-logi`).
+   Po scaleniu CI już tylko buduje i tworzy wydanie.
+
+## Budowanie i testy (dla programisty)
+Ubuntu 24.04:
+```bash
+scripts/przygotuj-srodowisko.sh   # pakiety (raz)
+scripts/zbuduj.sh                 # jądro + programy + obrazy + ISO → build/wynik/
+scripts/testy.sh                  # wszystkie testy (QEMU, także negatywne)
+scripts/uruchom-qemu.sh           # ręczne uruchomienie; log: build/qemu/serial.log
+scripts/uruchom-qemu.sh --iso build/wynik/c1-$(cat VERSION).iso --uefi --vga virtio   # jak w VM
+```
+Szczegóły: [`docs/ARCHITEKTURA.md`](ARCHITEKTURA.md), [`docs/TESTY.md`](TESTY.md).
+
+## Dokumentacja
+- [`docs/DO_ZROBIENIA.txt`](DO_ZROBIENIA.txt) — plan: co teraz, co dalej, decyzje właściciela i co sprawdzić na laptopie
+- [`docs/SPEC.md`](SPEC.md) — specyfikacja (nadrzędna), [`docs/adr/`](adr/README.md) — decyzje
+- [`docs/ARCHITEKTURA.md`](ARCHITEKTURA.md) — jak to jest zbudowane, mapa repo
+- [`docs/komponenty/`](komponenty/) — opis każdego elementu systemu
+- [`docs/SLOWNIK.md`](SLOWNIK.md) — pojęcia C1 (jedno słowo = jedno znaczenie)
+- [`WYGLAD.md`](WYGLAD.md) — ustalenia wyglądu, [`docs/TESTY.md`](TESTY.md) — testy
+- [`docs/RYZYKA.md`](RYZYKA.md) — czego system jeszcze nie chroni
+- [`docs/ZALEZNOSCI.md`](ZALEZNOSCI.md) — z czego korzystamy i dlaczego
+- [`CHANGELOG.md`](../CHANGELOG.md) — co się zmieniło w każdej wersji (historia do 0.18.x — w poprzednim repozytorium
+  projektu, [BantuKingdoms/Clan-OS](https://github.com/BantuKingdoms/Clan-OS))

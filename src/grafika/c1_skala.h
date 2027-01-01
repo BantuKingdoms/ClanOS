@@ -1,0 +1,41 @@
+/* C1 — the interface scale (ADR 0089).
+ *
+ * Two units: the screen pixel (a pixel of the card) and the interface pixel (the unit of every layout constant of C1:
+ * the 36 px buttons, the 32 px top bar, the 4 px grid). A process has one scale, in percent; the drawing functions of
+ * przybornik take interface px and draw screen px. At 100 % the two are equal and nothing is converted (the reference
+ * screenshots stay the same pixel for pixel). The steps are 25 % apart: the 4 px grid lands on whole screen pixels
+ * (3, 4, 5, 6) and there are four font sets, no more.
+ *
+ * No includes but <stdint.h> and c1_skala_auto.h: narzedzia/czcionki.c (host, build time) reads C1_SKALE from here. */
+#ifndef C1_SKALA_H
+#define C1_SKALA_H
+
+#include <stdint.h>
+
+#include "c1_skala_auto.h"
+
+/* Sets the scale of this process: one of C1_SKALE; anything else is refused (-1, the scale stays). */
+int c1_skala_ustaw(int procent);
+/* The scale of this process in percent: 100 until set. */
+int c1_skala(void);
+/* Its row in C1_SKALE (which font set). */
+enum c1_skala_nr c1_skala_nr(void);
+/* The row of `procent` in C1_SKALE, or -1. */
+int c1_skala_nr_z(int procent);
+
+/* Interface px → screen px: an edge, round(v · s) — the edges of neighbouring rectangles meet without a gap. */
+int32_t c1_na_ekran(int32_t v);
+/* Interface px → screen px, exactly: v · s (a position or a length that is not an edge: a centre, a radius). */
+float c1_na_ekran_f(float v);
+/* Screen px → interface px, a length: the shortest interface length that covers v screen px when drawn (the screen's
+ * size, the width of a text drawn on the screen). At 100 %… 150 % the exact inverse of c1_na_ekran where there is one. */
+int32_t c1_na_interfejs(int32_t v);
+/* Screen px → interface px, a position: the interface pixel drawn over screen pixel v (a pointer). Always inside a
+ * surface of interface width w for 0 <= v < c1_na_ekran(w), and exactly what the drawing functions put there. */
+int32_t c1_punkt_interfejsu(int32_t v);
+/* The same two at another scale `procent` (one of C1_SKALE) than this process's: ekran, whose own drawing stays at
+ * 100 % outside its elements (src/ekran/skala.c), and a zone's VMM, which counts in screen px (0.21.0 step 6). */
+int32_t c1_na_ekran_w(int32_t v, int procent);
+int32_t c1_na_interfejs_w(int32_t v, int procent);
+
+#endif

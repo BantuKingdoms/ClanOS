@@ -1,0 +1,280 @@
+name: Store apps
+# 0.25.5: a run the robots asked for, and the daily one, say so; a push keeps GitHub's name (the commit's title).
+run-name: >-
+  ${{ github.event_name == 'schedule' && 'Store: daily refresh of the catalogs'
+  || github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]' && (github.ref_name == 'main'
+  && 'Store: catalog after the robot''s merge' || format('Robot Store: check of the layers on branch {0}', github.ref_name))
+  || '' }}
+
+# 0.25.0 (ADR 0094). Aplikacje ze Sklepu mają własne wersje (strefy/sklep.txt), niezależne od wydań C1, i własne stałe
+# wydanie wstępne „c1-sklep”: katalogi gałęzi (c1-sklep2.bin — Główna, c1-sklep2-beta.bin — Beta) i obrazy aplikacji
+# (c1-sklep-<obraz>-<16 cyfr skrótu głównego>.img; adres składa C1 — c1_sklep_cel_obrazu). Nowa wersja aplikacji (robot
+# aplikacji albo człowiek) albo nowa zgodność obrazu bazowego (robot C1, ADR 0073) → tu warstwa i nowy wpis w katalogu
+# gałęzi — bez nowej wersji C1. Katalog trzyma też wpisy dwóch wcześniejszych zgodności (C1, który się jeszcze nie
+# zaktualizował). Logika katalogu: scripts/katalog-sklepu.py (test na hoście: testy/host/test_katalog_sklepu.sh).
+#   main  → katalog Głównej, a gdy Beta ma tę samą zgodność obrazu bazowego i ten sam sposób budowy warstw — też wpisy
+#           Bety (Główna ma pierwszeństwo; nowsza wersja Bety zostaje);
+#   beta  → katalog Bety (najpierw nowsze wpisy Głównej tej samej zgodności, potem budowa tego, czego brak);
+#   inna gałąź (robot aplikacji przed scaleniem, ręcznie) → sama budowa warstw, bez klucza i bez wydania;
+#   raz dziennie — Główna i Beta po kolei: brakujące obrazy, katalogi podpisane od nowa (C1 bierze katalog podpisany
+#           najwyżej 7 dni temu) i sprzątanie obrazów, których żaden katalog nie wymienia od ponad 8 dni.
+# 0.28.0 (ADR 0103): każda gałąź ma też katalog angielski (c1-sklep2-en.bin, c1-sklep2-beta-en.bin) — te same wpisy, a przy
+# aplikacji z osobną wersją angielską (strefy/<obraz>-en.txt) jej obraz. C1 po angielsku czyta go, a gdy go nie ma — zwykły.
+# Wszystko, co pisze do wydania c1-sklep, idzie po kolei (concurrency „sklep-wydanie”). Opis: docs/komponenty/sklep.md.
+
+on:
+  # Every push: a merge that changes nothing for the Store costs a minute (a fresh signature of the branch catalog); the
+  # daily run below exists only on the default branch, so until Beta has moved to Main this keeps the Beta catalog fresh
+  push:
+    branches: [main, beta]
+  schedule:
+    - cron: "17 6 * * *" # 06:17 UTC, raz dziennie — po robocie C1 (02:41) i robocie aplikacji (05:07)
+  # Events of GITHUB_TOKEN start no workflow: the robots ask for this one here (on their branch: a check; on main after
+  # their merge: the catalog).
+  workflow_dispatch:
+
+permissions:
+  contents: write # wydanie c1-sklep
+  issues: write   # Issue „robot”, gdy katalogu gałęzi nie udało się odświeżyć
+
+jobs:
+  wybor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      galezie: ${{ steps.g.outputs.galezie }}
+    steps:
+      - id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ZDARZENIE: ${{ github.event_name }}
+          GALAZ: ${{ github.ref_name }}
+        run: |
+          if [ "$ZDARZENIE" = schedule ]; then
+            if gh api "repos/${GITHUB_REPOSITORY}/branches/beta" >/dev/null 2>&1; then
+              echo 'galezie=["main","beta"]' >> "$GITHUB_OUTPUT"
+            else
+              echo 'galezie=["main"]' >> "$GITHUB_OUTPUT"
+            fi
+          else
+            printf 'galezie=["%s"]\n' "$GALAZ" >> "$GITHUB_OUTPUT"
+          fi
+
+  sklep:
+    needs: wybor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    # the signing key: only for main and beta (0.31.0, RYZYKA R91; docs/INSTRUKCJA.md, „Klucz podpisu”)
+    environment:
+      name: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && 'release-signing' || '' }}
+      deployment: false
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        galaz: ${{ fromJSON(needs.wybor.outputs.galezie) }}
+    # main and beta write the release one after another; a check of another branch never waits for them
+    concurrency:
+      group: ${{ (matrix.galaz == 'main' || matrix.galaz == 'beta') && 'sklep-wydanie' || format('sklep-{0}', matrix.galaz) }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GALAZ: ${{ matrix.galaz }}
+      C1_SKLEP: build/sklep
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.galaz }}
+
+      - name: The release tool
+        run: make build/obj/wydanie
+
+      # The catalogs as they are now; Beta first takes Main's newer entries of its compatibility (Główna has priority),
+      # then the plan: which applications have no entry of their version for this tree's base image
+      - name: Catalogs and plan
+        id: plan
+        run: |
+          set -eu
+          mkdir -p "$C1_SKLEP/we" "$C1_SKLEP/wy"
+          case "$GALAZ" in main) G=glowna PLIK=c1-sklep2.bin ;; beta) G=beta PLIK=c1-sklep2-beta.bin ;; *) G=sprawdzenie PLIK= ;; esac
+          if gh release view c1-sklep >/dev/null 2>&1; then
+            gh release download c1-sklep -p 'c1-sklep2*.bin' -D "$C1_SKLEP/we" || true
+          fi
+          Z=$(python3 -I scripts/zgodnosc-bazy.py)
+          STARY=$C1_SKLEP/we/c1-sklep2.bin
+          if [ "$G" = beta ]; then
+            STARY=$C1_SKLEP/we/c1-sklep2-beta.bin
+            python3 -I scripts/katalog-sklepu.py odbij "$STARY" "$C1_SKLEP/we/c1-sklep2.bin" "$Z" "$(date -u +%s)" \
+              "$C1_SKLEP/wy/odbite.bin"
+            [ ! -f "$C1_SKLEP/wy/odbite.bin" ] || STARY=$C1_SKLEP/wy/odbite.bin
+          fi
+          # the English catalog (ADR 0103), the same way
+          EN=${PLIK%.bin}-en.bin
+          STARY_EN=$C1_SKLEP/we/c1-sklep2-en.bin
+          if [ "$G" = beta ]; then
+            STARY_EN=$C1_SKLEP/we/$EN
+            if [ -f "$STARY_EN" ] && [ -f "$C1_SKLEP/we/c1-sklep2-en.bin" ]; then
+              python3 -I scripts/katalog-sklepu.py odbij "$STARY_EN" "$C1_SKLEP/we/c1-sklep2-en.bin" "$Z" "$(date -u +%s)" \
+                "$C1_SKLEP/wy/odbite-en.bin"
+              [ ! -f "$C1_SKLEP/wy/odbite-en.bin" ] || STARY_EN=$C1_SKLEP/wy/odbite-en.bin
+            fi
+          fi
+          DO=$(python3 -I scripts/katalog-sklepu.py plan "$STARY"; python3 -I scripts/katalog-sklepu.py plan "$STARY_EN" en)
+          DO=$(echo $DO)
+          echo "### Store, $GALAZ: compatibility of the base image ${Z%"${Z#????????????????}"}…" >> "$GITHUB_STEP_SUMMARY"
+          echo "To build: ${DO:-nothing}" | tee -a "$GITHUB_STEP_SUMMARY"
+          { echo "g=$G"; echo "plik=$PLIK"; echo "stary=$STARY"; echo "plik_en=$EN"; echo "stary_en=$STARY_EN"; echo "zgodnosc=$Z"
+            [ -z "$DO" ] || echo "budowa=1"; } >> "$GITHUB_OUTPUT"
+        env:
+          C1_KLUCZ_PODPISU: ${{ (matrix.galaz == 'main' || matrix.galaz == 'beta') && secrets.C1_KLUCZ_PODPISU || '' }}
+
+      # The same caches as c1.yml (the same keys): the tools, the downloads, Mesa
+      - name: Cache keys
+        if: steps.plan.outputs.budowa == '1'
+        id: klucze
+        run: |
+          echo "apt=c1-apt-${ImageOS:-ubuntu}-${ImageVersion:-0}-${{ hashFiles('scripts/przygotuj-srodowisko.sh') }}" >> "$GITHUB_OUTPUT"
+          echo "pobrane=c1-pobrane-${{ hashFiles('scripts/wspolne.sh', 'jadro/oprogramowanie-kart.txt', 'strefy/baza.txt', 'strefy/przegladarka.txt', 'strefy/czcionki.txt', 'src/zewnetrzne/va/zrodla.txt', 'src/zewnetrzne/ffmpeg/zrodla.txt', 'src/zewnetrzne/mesa/zrodla.txt') }}" >> "$GITHUB_OUTPUT"
+          echo "mesa=c1-mesa-${{ hashFiles('src/zewnetrzne/mesa/**', 'scripts/zbuduj-mese.sh', 'scripts/wspolne.sh') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the packages (cache)
+        if: steps.plan.outputs.budowa == '1'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/c1-apt-zapas
+          key: ${{ steps.klucze.outputs.apt }}
+          restore-keys: c1-apt-
+
+      - name: Restore the downloads (cache)
+        if: steps.plan.outputs.budowa == '1'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/pobrane
+            build/strefa-pakiety
+          key: ${{ steps.klucze.outputs.pobrane }}
+          restore-keys: c1-pobrane-
+
+      - name: Restore the built Mesa (cache)
+        if: steps.plan.outputs.budowa == '1'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/mesa
+          key: ${{ steps.klucze.outputs.mesa }}
+
+      - name: Install the tools
+        if: steps.plan.outputs.budowa == '1'
+        timeout-minutes: 10
+        env:
+          C1_APT_ZAPAS: ${{ runner.temp }}/c1-apt-zapas
+        run: scripts/przygotuj-srodowisko.sh
+
+      - name: Build the layers of the apps
+        if: steps.plan.outputs.budowa == '1'
+        timeout-minutes: 75
+        run: scripts/zbuduj-aplikacje.sh
+
+      # Images first, then the catalog that names them; the catalog always anew (a fresh signature, applications that
+      # left C1_STREFY drop out), also when nothing was built
+      - name: The c1-sklep release, images and the branch catalog
+        if: steps.plan.outputs.g != 'sprawdzenie'
+        env:
+          C1_KLUCZ_PODPISU: ${{ secrets.C1_KLUCZ_PODPISU }}
+          G: ${{ steps.plan.outputs.g }}
+          PLIK: ${{ steps.plan.outputs.plik }}
+          STARY: ${{ steps.plan.outputs.stary }}
+          PLIK_EN: ${{ steps.plan.outputs.plik_en }}
+          STARY_EN: ${{ steps.plan.outputs.stary_en }}
+          Z: ${{ steps.plan.outputs.zgodnosc }}
+        run: |
+          set -eu
+          [ -n "${C1_KLUCZ_PODPISU:-}" ] || { echo "::error::the secret C1_KLUCZ_PODPISU is missing: C1 takes no unsigned catalog"; exit 1; }
+          if ! gh release view c1-sklep >/dev/null 2>&1; then
+            gh release create c1-sklep --target "${GITHUB_SHA}" --prerelease --latest=false \
+              --title "Clan C1: Store apps" \
+              --notes "The fixed place of the Store apps (ADR 0094): the catalogs of the branches (c1-sklep2.bin for Main, c1-sklep2-beta.bin for Beta) and the images of the apps. The apps have versions of their own; C1 from 0.25.0 downloads them in the background."
+          fi
+          mkdir -p build/wynik
+          [ -f build/wynik/strefa-baza.zgodnosc ] || echo "$Z" > build/wynik/strefa-baza.zgodnosc
+          python3 -I scripts/katalog-sklepu.py zloz "$G" "$STARY" build/wynik "$(date -u +%s)" "$C1_SKLEP/wy/$PLIK" \
+            > "$C1_SKLEP/wyslij.txt"
+          python3 -I scripts/katalog-sklepu.py zloz "$G" "$STARY_EN" build/wynik "$(date -u +%s)" "$C1_SKLEP/wy/$PLIK_EN" \
+            en "$C1_SKLEP/wy/$PLIK" >> "$C1_SKLEP/wyslij.txt"
+          while read -r plik nazwa; do
+            ln -f "$plik" "$C1_SKLEP/wy/$nazwa"
+            gh release upload c1-sklep "$C1_SKLEP/wy/$nazwa" --clobber
+            echo "- image $nazwa" >> "$GITHUB_STEP_SUMMARY"
+          done < "$C1_SKLEP/wyslij.txt"
+          for k in "$PLIK" "$PLIK_EN"; do
+            gh release upload c1-sklep "$C1_SKLEP/wy/$k" --clobber
+            build/obj/wydanie pokaz-sklep "$C1_SKLEP/wy/$k" | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      # Główna has priority: Beta gets Main's newer entries of the same compatibility of the base image — only when Beta
+      # builds its layers the same way (the same scripts/zbuduj-strefe.sh)
+      - name: Main's entries in the Beta catalog
+        if: steps.plan.outputs.g == 'glowna'
+        env:
+          C1_KLUCZ_PODPISU: ${{ secrets.C1_KLUCZ_PODPISU }}
+          Z: ${{ steps.plan.outputs.zgodnosc }}
+        run: |
+          set -eu
+          git fetch -q --depth=1 origin beta || { echo "there is no beta branch: nothing to do"; exit 0; }
+          if [ "$(git rev-parse HEAD:scripts/zbuduj-strefe.sh)" != "$(git rev-parse FETCH_HEAD:scripts/zbuduj-strefe.sh)" ]; then
+            echo "Beta builds its layers another way: its own build makes its catalog"; exit 0
+          fi
+          mkdir -p "$C1_SKLEP/beta"
+          git archive FETCH_HEAD strefy/baza.txt scripts/zgodnosc-bazy.py | tar -x -C "$C1_SKLEP/beta"
+          if [ "$(python3 -I "$C1_SKLEP/beta/scripts/zgodnosc-bazy.py")" != "$Z" ]; then
+            echo "Beta has another compatibility of the base image: its own build makes its catalog"; exit 0
+          fi
+          python3 -I scripts/katalog-sklepu.py odbij "$C1_SKLEP/we/c1-sklep2-beta.bin" "$C1_SKLEP/wy/c1-sklep2.bin" "$Z" \
+            "$(date -u +%s)" "$C1_SKLEP/wy/c1-sklep2-beta.bin"
+          if [ -f "$C1_SKLEP/wy/c1-sklep2-beta.bin" ]; then
+            gh release upload c1-sklep "$C1_SKLEP/wy/c1-sklep2-beta.bin" --clobber
+            echo "- the Beta catalog: Main's newer entries" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          [ -f "$C1_SKLEP/we/c1-sklep2-beta-en.bin" ] || exit 0 # Beta has no English catalog yet: its own build makes it
+          python3 -I scripts/katalog-sklepu.py odbij "$C1_SKLEP/we/c1-sklep2-beta-en.bin" "$C1_SKLEP/wy/c1-sklep2-en.bin" "$Z" \
+            "$(date -u +%s)" "$C1_SKLEP/wy/c1-sklep2-beta-en.bin"
+          if [ -f "$C1_SKLEP/wy/c1-sklep2-beta-en.bin" ]; then
+            gh release upload c1-sklep "$C1_SKLEP/wy/c1-sklep2-beta-en.bin" --clobber
+            echo "- the English Beta catalog: Main's newer entries" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # An image no catalog names for more than 8 days goes (a catalog is valid 7 days after its signature); the
+      # state — since when each image has no entry — in c1-sklep-odstawione.txt of the release
+      - name: Remove images without an entry
+        if: steps.plan.outputs.g != 'sprawdzenie'
+        run: |
+          set -eu
+          S=$C1_SKLEP/sprzatanie && rm -rf "$S" && mkdir -p "$S/kat" "$S/stan"
+          gh release download c1-sklep -p 'c1-sklep2*.bin' -D "$S/kat"
+          gh release download c1-sklep -p c1-sklep-odstawione.txt -D "$S/stan" || : > "$S/stan/c1-sklep-odstawione.txt"
+          gh release view c1-sklep --json assets --jq '.assets[].name' > "$S/zasoby.txt"
+          python3 -I scripts/katalog-sklepu.py sprzataj "$(date -u +%s)" "$S/stan/c1-sklep-odstawione.txt" "$S/zasoby.txt" \
+            "$S/usun.txt" "$S/c1-sklep-odstawione.txt" "$S"/kat/c1-sklep2*.bin
+          while read -r o; do
+            gh release delete-asset c1-sklep "$o" -y
+            echo "- removed, no entry: $o" >> "$GITHUB_STEP_SUMMARY"
+          done < "$S/usun.txt"
+          gh release upload c1-sklep "$S/c1-sklep-odstawione.txt" --clobber
+
+      # A branch catalog that did not refresh is fixed like red CI (a check of another branch: its robot reports it)
+      - name: Failure → Issue
+        if: failure() && (matrix.galaz == 'main' || matrix.galaz == 'beta')
+        env:
+          TYTUL: "Store: the catalog of ${{ matrix.galaz }} was not refreshed"
+          PRZEBIEG: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$(gh issue list --state open --label robot --json title --jq "[.[] | select(.title == env.TYTUL)] | length")" = 0 ]; then
+            gh issue create --label robot --title "$TYTUL" --body "The run of “Store apps”: $PRZEBIEG. Apps C1 already has keep working; new versions wait for a fix.
+
+            ### Po polsku
+
+            Przebieg „Store apps”: $PRZEBIEG. Aplikacje już pobrane w C1 działają dalej; nowe wersje czekają na poprawkę."
+          fi

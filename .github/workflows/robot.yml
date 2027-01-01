@@ -1,0 +1,338 @@
+name: "Robot C1: system update"
+# 0.25.5: każdy przebieg nosi nazwę robota (właściciel 2026-12-20: „żeby robot, kiedy startuje, miał odpowiednią nazwę”), od 0.30.0
+# po angielsku, tak jak wszystkie opisy w Actions; PR-y i Issue robota mają angielski opis nad polskim (właściciel 2026-12-25).
+run-name: "Robot C1: system update (kernel and browser)${{ inputs.proba && ', trial' || '' }}"
+
+# 0.10.5 krok 3 (ADR 0047; plan 0.10.5 T8–T11, D6). Raz dziennie: nowe jądro Linux (ta sama linia długoterminowa albo —
+# po 7 dniach spokoju — nowsza, T11) i nowe pakiety przeglądarki strefy (Debian 13) → gałąź robot/…, VERSION +1 PATCH,
+# wpis w CHANGELOG ze znacznikiem robota, PR z etykietą „robot”, pełne testy (c1.yml na tej gałęzi), po zielonych:
+# squash do main i budowa wydania na main (tag, ISO, obraz USB, ogłoszenie, paczka). Czerwone, zły podpis źródła,
+# porównanie konfiguracji z pytaniami (T19) → Issue z etykietą „robot” zamiast wydania.
+# 0.25.0 (ADR 0094): aplikacje ze Sklepu mają własne wersje i własnego robota (robot-aplikacje.yml) — tu ich tabele zmieniają
+# się tylko razem z nowym obrazem bazowym (nowa zgodność), z nową wersją aplikacji w strefy/sklep.txt; obrazy i wpisy
+# katalogu Sklepu robi po scaleniu „Store apps” (sklep.yml, wołany niżej). Obaj roboci: jedna kolejka „robot”.
+# TRYB PEŁNY od wydania 0.10.5 (ROBOT_PROBNY = "0"; do 0.10.5 był "1" — PR i testy, bez scalania i wydania; znowu "1"
+# od kroku 4 planu 0.10.9 do wydania 0.10.9 — env niżej). Ręczne
+# uruchomienie z „proba” nadal robi tylko PR i testy. Zatrzymanie robota w każdej chwili: Actions → „Robot C1: system update” → ⋯ →
+# Disable workflow (docs/komponenty/robot.md).
+
+on:
+  schedule:
+    - cron: "41 2 * * *" # 02:41 UTC, raz dziennie
+  workflow_dispatch:
+    inputs:
+      proba:
+        description: "Trial: a PR and its tests, no merge, no release"
+        type: boolean
+        default: true
+      start:
+        description: "The branch to start from (a trial: e.g. a branch with an older kernel on purpose)"
+        type: string
+        default: main
+
+permissions:
+  contents: write      # gałąź robota, scalenie
+  pull-requests: write # PR robota
+  actions: write       # workflow_dispatch c1.yml (T9)
+  issues: write        # Issue „robot”, gdy robot nie umie
+  checks: read         # ostrzeżenia budowy o pominiętych łatkach jądra (0.31.0)
+
+concurrency:
+  group: robot
+  cancel-in-progress: false
+
+env:
+  # ADR 0047: pełny tryb ("0") od wydania 0.10.5 (do niego "1"; znowu "1" od kroku 4 planu 0.10.9 do wydania 0.10.9).
+  # "1": robot robi PR i testy, nie scala i nie wydaje
+  ROBOT_PROBNY: "0"
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  robot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    # the signing key: only for main and beta (0.31.0, RYZYKA R91; docs/INSTRUKCJA.md, „Klucz podpisu”)
+    environment:
+      name: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') && 'release-signing' || '' }}
+      deployment: false
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.start || 'main' }}
+          fetch-depth: 0
+
+      - name: Mode and starting point
+        run: |
+          if [ "$ROBOT_PROBNY" = 1 ] || [ "${{ inputs.proba }}" = true ]; then echo "PROBA=1" >> "$GITHUB_ENV"; else echo "PROBA=0" >> "$GITHUB_ENV"; fi
+          git fetch -q origin main
+          echo "WERSJA_MAIN=$(git show origin/main:VERSION)" >> "$GITHUB_ENV"
+          echo "SHA_MAIN=$(git rev-parse origin/main)" >> "$GITHUB_ENV"
+          gh label create robot --color 8D8A84 --description "Update robot (ADR 0047)" 2>/dev/null || true
+          git config user.name "C1 robot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      # S19, S33: never two releases at once — people first; one robot PR at a time; not while main builds a release
+      - name: May the robot start
+        id: start
+        run: |
+          stop() { echo "$1"; echo "stop=1" >> "$GITHUB_OUTPUT"; exit 0; }
+          for n in $(gh pr list --state open --json number,headRefName --jq '.[] | select(.headRefName | startswith("robot/") | not) | .number'); do
+            if gh pr diff "$n" --name-only | grep -qxE 'VERSION|jadro/wersja.env|strefy/[a-z0-9-]+\.txt'; then
+              stop "waiting for people (PR #$n changes VERSION, the kernel or the packages of a zone)"
+            fi
+          done
+          [ "$(gh pr list --state open --label robot --json number --jq length)" = 0 ] || stop "a PR of the robot is open: one at a time"
+          [ "$(gh run list --workflow c1.yml --branch main --json status --jq '[.[] | select(.status != "completed")] | length')" = 0 ] ||
+            stop "main is being built: next time"
+          # T11: a new line of the kernel only after 7 days of the last Main release without an Issue "błąd"
+          ostatni=$(gh release list --exclude-pre-releases --exclude-drafts --limit 20 --json tagName,publishedAt --jq '.[0].publishedAt' 2>/dev/null || echo "")
+          bledy=$(gh issue list --state open --label "błąd" --json number --jq length 2>/dev/null || echo 1)
+          if [ -n "$ostatni" ] && [ $(( $(date +%s) - $(date -d "$ostatni" +%s) )) -ge $((7 * 86400)) ] && [ "$bledy" = 0 ]; then
+            echo "ROBOT_NOWA_LINIA=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Tools
+        if: steps.start.outputs.stop != '1'
+        # The runner's package index can be older than its mirror (Issue Clan-OS#253: libelf-dev 404) — refresh it first
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gnupg gpgv xz-utils make gcc flex bison bc libelf-dev >/dev/null
+
+      # A new line needs the configuration of the kernel as C1 builds it today (scripts/porownaj-jadro.sh)
+      - name: Configuration of the present kernel (only for a new line)
+        if: steps.start.outputs.stop != '1' && env.ROBOT_NOWA_LINIA == '1'
+        run: |
+          . jadro/wersja.env
+          mkdir -p build/zrodla build/wynik
+          curl -fsSL --retry 3 -o /tmp/linux.tar.xz "$C1_JADRO_URL/linux-$C1_JADRO_WERSJA.tar.xz"
+          echo "$C1_JADRO_SHA256  /tmp/linux.tar.xz" | sha256sum -c --quiet -
+          tar -C build/zrodla -xf /tmp/linux.tar.xz
+          scripts/oprogramowanie-kart.sh
+          cat jadro/c1.config build/pliki-kart.config > build/jadro-fragment.config
+          make -s -C "build/zrodla/linux-$C1_JADRO_WERSJA" O="$PWD/build/k" ARCH=x86_64 KCONFIG_ALLCONFIG="$PWD/build/jadro-fragment.config" allnoconfig
+          make -s -C "build/zrodla/linux-$C1_JADRO_WERSJA" O="$PWD/build/s" ARCH=x86_64 KCONFIG_ALLCONFIG="$PWD/jadro/strefa.config" allnoconfig
+          cp build/k/.config build/wynik/jadro.config
+          cp build/s/.config build/wynik/strefa-jadro.config
+
+      - name: What is new (kernel, browser, Store apps)
+        id: co
+        if: steps.start.outputs.stop != '1'
+        run: scripts/robot.sh
+
+      - name: Issue when the robot cannot decide (kernel options, the end of a short line)
+        if: steps.co.outputs.co == 'pytanie' || steps.co.outputs.co == 'pytanie-i-zmiana'
+        env:
+          TYTUL: "${{ steps.co.outputs.pytanie_tytul || 'Robot: a new kernel line waits for decisions about its options' }}"
+        run: |
+          # one open Issue per question: the robot runs every day
+          if [ "$(gh issue list --state open --label robot --json title --jq "[.[] | select(.title == env.TYTUL)] | length")" = 0 ]; then
+            gh issue create --label robot --title "$TYTUL" --body-file build/robot-pytanie.md
+          fi
+
+      # 0.14.0 step 2b (ADR 0064 pkt 6), 0.25.0 (ADR 0094): an application's table the robot could not move to the new
+      # base image — an Issue with its name; the kernel and the browser go on (its table and version stay as they were)
+      - name: Issue when a Store app cannot be refreshed
+        if: steps.co.outputs.aplikacje_blad == '1'
+        env:
+          TYTUL: ${{ steps.co.outputs.aplikacje_tytul }}
+        run: |
+          if [ "$(gh issue list --state open --label robot --json title --jq "[.[] | select(.title == env.TYTUL)] | length")" = 0 ]; then
+            gh issue create --label robot --title "$TYTUL" --body-file build/robot-aplikacje.md
+          fi
+
+      # T8: the robot changes numbers and sums only — any other file stops it
+      - name: Only the listed files (T8)
+        if: steps.co.outputs.co == 'zmiana' || steps.co.outputs.co == 'pytanie-i-zmiana'
+        run: |
+          inne=$(git status --porcelain | awk '{print $2}' | grep -vxE 'jadro/wersja.env|strefy/[a-z0-9-]+\.txt|VERSION|CHANGELOG.md' || true)
+          if [ -n "$inne" ]; then echo "the robot changed files outside its list: $inne"; exit 1; fi
+
+      - name: The robot's PR
+        id: pr
+        if: steps.co.outputs.co == 'zmiana' || steps.co.outputs.co == 'pytanie-i-zmiana'
+        env:
+          GALAZ: ${{ steps.co.outputs.galaz }}
+          TYTUL: ${{ steps.co.outputs.tytul }}
+        run: |
+          git checkout -b "$GALAZ"
+          git commit -qam "$TYTUL"
+          git push -q -f origin "$GALAZ"
+          {
+            echo "Update robot (ADR 0047): version numbers and checksums only, C1's own code is unchanged (T8)."
+            echo; git show --stat --format= HEAD; echo
+            echo "Mode: $([ "$PROBA" = 1 ] && echo 'TRIAL, no merge and no release' || echo 'merge and release once the tests are green')."
+            echo; echo "Tests: c1.yml on this branch (workflow_dispatch, testy: true)."
+            echo; echo "### Po polsku"; echo
+            echo "Robot aktualizacji (ADR 0047): tylko numery wersji i sumy, kod C1 bez zmian (T8)."
+            echo "Tryb: $([ "$PROBA" = 1 ] && echo 'PRÓBA, bez scalania i wydania' || echo 'po zielonych testach scalenie i wydanie')."
+            echo "Testy: c1.yml na tej gałęzi (workflow_dispatch, testy: true)."
+          } > /tmp/opis.md
+          gh pr create --base main --head "$GALAZ" --title "$TYTUL" --label robot --body-file /tmp/opis.md
+          echo "nr=$(gh pr view "$GALAZ" --json number --jq .number)" >> "$GITHUB_OUTPUT"
+
+      - name: Full tests on the robot's branch (T9)
+        id: testy
+        if: steps.pr.outputs.nr != ''
+        env:
+          GALAZ: ${{ steps.co.outputs.galaz }}
+        run: |
+          # Match only the newly dispatched run — the same branch name may already have an older failed run (#76)
+          sha=$(git rev-parse HEAD)
+          przed=$(gh run list --workflow c1.yml --branch "$GALAZ" --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // ""')
+          wyj=$(gh workflow run c1.yml --ref "$GALAZ" -f testy=true 2>&1)
+          echo "$wyj"
+          id=$(printf '%s\n' "$wyj" | sed -n 's|.*/actions/runs/\([0-9][0-9]*\)[[:space:]]*$|\1|p' | head -n 1)
+          if [ -n "$id" ]; then
+            for i in $(seq 1 12); do
+              gh run view "$id" --json status >/dev/null 2>&1 && break
+              sleep 5
+            done
+          else
+            for i in $(seq 1 30); do
+              kand=$(SHA="$sha" PRZED="$przed" gh run list --workflow c1.yml --branch "$GALAZ" --event workflow_dispatch --limit 5 --json databaseId,headSha --jq '[.[] | select(.headSha == env.SHA and (.databaseId | tostring) != env.PRZED)][0].databaseId // ""')
+              [ -n "$kand" ] && { id=$kand; break; }
+              sleep 10
+            done
+          fi
+          if [ -z "$id" ]; then
+            echo "robot: no run of c1.yml found for $GALAZ ($sha)" >&2
+            exit 1
+          fi
+          if gh run watch "$id" --exit-status --interval 60 >/dev/null; then echo "wynik=ok" >> "$GITHUB_OUTPUT"; else echo "wynik=zle" >> "$GITHUB_OUTPUT"; fi
+          echo "przebieg=$id" >> "$GITHUB_OUTPUT"
+
+      # 0.31.0 (ADR 0119, the owner's decision): C1's own patches of the kernel (jadro/latki/) never stop a new Linux. One that
+      # does not fit is left out by the build, which says so in an annotation of its job — here it becomes an Issue.
+      - name: Issue when a kernel patch of C1 was left out
+        if: steps.testy.outputs.przebieg != ''
+        continue-on-error: true
+        env:
+          PRZEBIEG: ${{ steps.testy.outputs.przebieg }}
+          TYTUL: "Robot: a kernel patch of C1 was left out"
+        run: |
+          for z in $(gh run view "$PRZEBIEG" --json jobs --jq '.jobs[].databaseId'); do
+            gh api "repos/$GITHUB_REPOSITORY/check-runs/$z/annotations" --jq '.[] | select(.title == "C1 kernel patches") | "- " + .message'
+          done | sort -u > /tmp/latki.txt
+          [ -s /tmp/latki.txt ] || { echo "all the kernel patches of C1 are in"; exit 0; }
+          cat /tmp/latki.txt
+          if [ "$(gh issue list --state open --label robot --json title --jq "[.[] | select(.title == env.TYTUL)] | length")" = 0 ]; then
+            {
+              cat /tmp/latki.txt; echo
+              echo "The release goes on without it: C1 works as before the patch was added (jadro/latki/README.md). A person or an"
+              echo "assistant adapts the patch to the new kernel, or removes it when Linux has the change itself."
+              echo; echo "### Po polsku"; echo
+              echo "Łatka jądra C1 nie weszła do tej budowy (spis wyżej). Wydanie idzie dalej bez niej: C1 działa tak, jak przed jej"
+              echo "dodaniem (jadro/latki/README.md). Człowiek albo asystent dopasowuje łatkę do nowego jądra albo ją usuwa, gdy Linux ma"
+              echo "już tę zmianę."
+            } > /tmp/latki.md
+            gh issue create --label robot --title "$TYTUL" --body-file /tmp/latki.md
+          fi
+
+      - name: Red tests → Issue
+        if: steps.testy.outputs.wynik == 'zle'
+        # the title from scripts/robot.sh only through env (never ${{ }} inside the script — audit 0.16.0, C2)
+        env:
+          TYTUL: ${{ steps.co.outputs.tytul }}
+          NR: ${{ steps.pr.outputs.nr }}
+          PRZEBIEG: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ steps.testy.outputs.przebieg }}
+        run: |
+          gh issue create --label robot --title "Robot: tests are red ($TYTUL)" \
+            --body "PR #$NR stays open. The run of c1.yml: $PRZEBIEG. A person or an assistant makes the change with an ordinary PR.
+
+          ### Po polsku
+
+          PR #$NR zostaje otwarty. Przebieg c1.yml: $PRZEBIEG. Zmianę robi człowiek albo asystent zwykłym PR-em."
+
+      - name: Merge and release (not in a trial)
+        id: wydanie
+        if: steps.testy.outputs.wynik == 'ok' && env.PROBA == '0'
+        run: |
+          git fetch -q origin main
+          # S19: people released meanwhile; audit 0.16.0 (C2): any change on main — the tests ran on the old main, a
+          # merge now would release a combination nobody tested
+          if [ "$(git rev-parse origin/main)" != "$SHA_MAIN" ]; then
+            gh pr close "${{ steps.pr.outputs.nr }}" --delete-branch --comment "main changed during the tests: the robot starts again from the new main. (main zmienił się w trakcie testów, robot zacznie od nowa.)"
+            exit 0
+          fi
+          przed=$(gh run list --workflow c1.yml --branch main --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // ""')
+          gh pr merge "${{ steps.pr.outputs.nr }}" --squash --delete-branch --match-head-commit "$(git rev-parse HEAD)"
+          # 0.25.0 (ADR 0094): the Store images for a new base image (and a fresh catalog) — events of GITHUB_TOKEN start
+          # no workflow, so it is asked for here; it runs next to the C1 build
+          gh workflow run sklep.yml --ref main || echo "::warning::sklep.yml did not start: its daily run will do it"
+          wyj=$(gh workflow run c1.yml --ref main 2>&1)
+          echo "$wyj"
+          id=$(printf '%s\n' "$wyj" | sed -n 's|.*/actions/runs/\([0-9][0-9]*\)[[:space:]]*$|\1|p' | head -n 1)
+          echo "wydane=1" >> "$GITHUB_OUTPUT"
+          echo "przed=$przed" >> "$GITHUB_OUTPUT"
+          echo "przebieg=$id" >> "$GITHUB_OUTPUT"
+
+      # 0.22.0 step 7 (ADR 0090 pkt 11, D6): when Beta has nothing beyond Main (right after moving to Main or dropping
+      # Beta), the robot re-signs only the Beta announcement and Store catalog to point to this new Main release —
+      # without touching the beta branch itself.
+      - name: Point Beta to the new Main release when Beta has nothing beyond Main (ADR 0090, D6)
+        if: steps.wydanie.outputs.wydane == '1' && env.PROBA == '0'
+        env:
+          WERSJA: ${{ steps.co.outputs.wersja }}
+          PRZED: ${{ steps.wydanie.outputs.przed }}
+          PRZEBIEG: ${{ steps.wydanie.outputs.przebieg }}
+          C1_KLUCZ_PODPISU: ${{ secrets.C1_KLUCZ_PODPISU }}
+        run: |
+          set -eu
+          git fetch -q origin beta 2>/dev/null || { echo "there is no beta branch: nothing to do"; exit 0; }
+          if ! scripts/beta-rowna-glownej.sh "$SHA_MAIN" "$WERSJA" origin/beta; then
+            echo "Beta has changes of its own or a newer version: c1-galaz-beta stays as it is"
+            exit 0
+          fi
+          if ! gh release view c1-galaz-beta >/dev/null 2>&1; then
+            echo "there is no c1-galaz-beta release: the Beta branch is not open yet"
+            exit 0
+          fi
+          if [ -z "${C1_KLUCZ_PODPISU:-}" ]; then
+            echo "the secret C1_KLUCZ_PODPISU is missing: the Beta announcement cannot be signed" >&2
+            exit 1
+          fi
+          id=${PRZEBIEG:-}
+          if [ -n "$id" ]; then
+            for i in $(seq 1 12); do
+              gh run view "$id" --json status >/dev/null 2>&1 && break
+              sleep 5
+            done
+          else
+            for i in $(seq 1 30); do
+              kand=$(gh run list --workflow c1.yml --branch main --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // ""')
+              if [ -n "$kand" ] && [ "$kand" != "$PRZED" ]; then id=$kand; break; fi
+              gh release view "c1-v$WERSJA" >/dev/null 2>&1 && break
+              sleep 10
+            done
+          fi
+          if [ -n "$id" ]; then
+            gh run watch "$id" --exit-status --interval 60 >/dev/null
+          fi
+          gh release view "c1-v$WERSJA" >/dev/null
+          make build/obj/wydanie
+          rm -rf build/beta-we build/beta-wy && mkdir -p build/beta-we build/beta-wy
+          teraz=$(date -u +%s)
+          gh release download "c1-v$WERSJA" -p c1-ogloszenie2.bin -D build/beta-we
+          build/obj/wydanie na-bete build/beta-we/c1-ogloszenie2.bin "$teraz" build/beta-wy/c1-ogloszenie2.bin
+          gh release upload c1-galaz-beta build/beta-wy/c1-ogloszenie2.bin --clobber
+          if gh release download "c1-v$WERSJA" -p c1-sklep.bin -D build/beta-we; then
+            build/obj/wydanie na-bete build/beta-we/c1-sklep.bin "$teraz" build/beta-wy/c1-sklep.bin
+            gh release upload c1-galaz-beta build/beta-wy/c1-sklep.bin --clobber
+          fi
+          echo "c1-galaz-beta now points to the Main release $WERSJA (wydanie na-bete)"
+
+      - name: Trial, no merge
+        if: steps.testy.outputs.wynik == 'ok' && env.PROBA == '1'
+        run: |
+          echo "Trial (ADR 0047): PR #${{ steps.pr.outputs.nr }} stays open, no merge and no release."
+
+      - name: The robot failed → Issue
+        if: failure()
+        run: |
+          gh issue create --label robot --title "Robot: the run did not finish (a wrong checksum, signature or an error)" \
+            --body "The run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}. Nothing was merged or released.
+
+          ### Po polsku
+
+          Przebieg nie skończył się (zła suma, podpis albo błąd). Nic nie zostało scalone ani wydane."

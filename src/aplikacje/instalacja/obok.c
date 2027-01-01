@@ -1,0 +1,283 @@
+/* C1 Instalator (window) — C1 beside another system (0.14.8 step 2, ADR 0076): on a disk with another system (a GPT read
+ * whole) the window asks "Gdzie zainstalować C1?" — beside it in the largest free space (at least 16 GB, the owner's
+ * D3), in a partition made for C1 in Windows (0.16.0, ADR 0081: its files go — the typed USUŃ), or the whole disk; on a disk where C1 already is beside another system — C1 anew in its own place, C1 away from
+ * the disk, or the whole disk. Then, beside: what happens, a warning about BitLocker's recovery key, and the owner's D1
+ * switch "Uruchamiaj C1 domyślnie" (off). Only the map from nadzorca (kinds and sizes); nadzorca and the writing program
+ * check the same space again (c1_okno_wybierz) — the window only offers it. */
+#include <stdio.h>
+#include <string.h>
+
+#include "c1_jezyk.h"
+#include "c1_opis_klient.h"
+#include "c1_okno_zapisu.h"
+#include "instalacja.h"
+
+int cel = CEL_CALY, opcja = -1, domyslnie, partycja = -1;
+
+/* Text in lines (split at '\n'), `krok` apart. */
+static void linie(struct c1_obraz *o, enum c1_cz cz, int32_t x, int32_t y, int32_t krok, const char *t, uint32_t kolor,
+                  int32_t w)
+{
+    char b[200];
+    while (*t) {
+        size_t n = strcspn(t, "\n");
+        snprintf(b, sizeof b, "%.*s", (int)n, t);
+        c1_tekst(o, cz, x, y, b, kolor, w);
+        y += krok;
+        t += n + (t[n] == '\n');
+    }
+}
+
+static int c1_czesc(const struct czesc *c)
+{
+    return c->rodzaj == C1_CZ_C1_EFI || c->rodzaj == C1_CZ_C1_DANE;
+}
+
+/* The map of disk i, whole and clean (the only kind C1 is added to): 1 or 0. */
+static int mapa_czysta(int i)
+{
+    const struct dysk *d = &dyski[i];
+    return d->mapa == C1_MAPA_GPT && d->mapa_flagi == 0 && d->n_czesci > 0 && d->n_czesci == d->n_oczekiwane;
+}
+
+/* C1's place on disk i: its C1-EFI and C1-DANE with only free space between (or a lone one of them, what is left of a
+ * C1 — 0.28.0), the free space next to them too — its segments a..b (as c1_okno_miejsce_c1). 0 or -1. */
+static int miejsce_c1(int i, int *a, int *b)
+{
+    const struct dysk *d = &dyski[i];
+    int j, efi = -1, dane = -1, n = 0;
+    for (j = 0; j < d->n_czesci; j++)
+        if (c1_czesc(&d->czesci[j])) {
+            n++;
+            if (d->czesci[j].rodzaj == C1_CZ_C1_EFI)
+                efi = j;
+            else
+                dane = j;
+        }
+    if (n == 0 || n != (efi >= 0) + (dane >= 0))
+        return -1;
+    if (n == 1)
+        efi = dane = efi < 0 ? dane : efi;
+    *a = efi < dane ? efi : dane;
+    *b = efi < dane ? dane : efi;
+    for (j = *a + 1; j < *b; j++)
+        if (d->czesci[j].rodzaj != C1_CZ_WOLNE)
+            return -1;
+    if (*a > 0 && d->czesci[*a - 1].rodzaj == C1_CZ_WOLNE)
+        (*a)--;
+    if (*b + 1 < d->n_czesci && d->czesci[*b + 1].rodzaj == C1_CZ_WOLNE)
+        (*b)++;
+    return 0;
+}
+
+int miejsce_dysku(int i, int32_t *od, int32_t *mib)
+{
+    const struct dysk *d = &dyski[i];
+    int j, a, b, c1 = 0, w = -1;
+    if (i < 0 || i >= n_dyskow || !mapa_czysta(i))
+        return MIEJSCE_CALY;
+    for (j = 0; j < d->n_czesci; j++) {
+        const struct czesc *c = &d->czesci[j];
+        c1 += c1_czesc(c);
+        if (c->rodzaj == C1_CZ_WOLNE && (w < 0 || c->mib > d->czesci[w].mib))
+            w = j;
+    }
+    if (!inne_systemy(i))
+        return MIEJSCE_CALY;
+    if (c1 == 0) {
+        *od = w >= 0 ? d->czesci[w].od : 0;
+        *mib = w >= 0 ? d->czesci[w].mib : 0;
+        return MIEJSCE_WOLNE;
+    }
+    if (miejsce_c1(i, &a, &b) != 0)
+        return MIEJSCE_CALY;
+    *od = d->czesci[a].od;
+    *mib = d->czesci[b].od + d->czesci[b].mib - d->czesci[a].od;
+    return MIEJSCE_C1;
+}
+
+int resztka_c1(int i)
+{
+    int n = 0;
+    for (int j = 0; j < dyski[i].n_czesci; j++)
+        n += c1_czesc(&dyski[i].czesci[j]);
+    return n == 1;
+}
+
+/* As c1_okno_partycja (nadzorca and the writing program check it again on the map they hold): partition j of disk i
+ * with Microsoft's basic data type, no BitLocker, an NTFS one neither the first nor the largest NTFS one (that is
+ * Windows), and with the free space next to it at least 16 GB; no C1 on the disk. 1 or 0. */
+static int partycja_wolno(int i, int j)
+{
+    const struct dysk *d = &dyski[i];
+    const struct czesc *c = &d->czesci[j];
+    int a = j, b = j, k, dane = c->rodzaj == C1_CZ_DANE, wczesniej = 0, wiekszy = 0;
+    if (!mapa_czysta(i) || (c->rodzaj != C1_CZ_WINDOWS && c->rodzaj != C1_CZ_DANE) || (c->flagi & (int32_t)C1_CZ_FL_BITLOCKER))
+        return 0;
+    for (k = 0; k < d->n_czesci; k++) {
+        if (c1_czesc(&d->czesci[k]))
+            return 0;
+        wczesniej |= k < j && d->czesci[k].rodzaj == C1_CZ_WINDOWS;
+        wiekszy |= k != j && d->czesci[k].rodzaj == C1_CZ_WINDOWS && d->czesci[k].mib > c->mib;
+    }
+    if (a > 0 && d->czesci[a - 1].rodzaj == C1_CZ_WOLNE)
+        a--;
+    if (b + 1 < d->n_czesci && d->czesci[b + 1].rodzaj == C1_CZ_WOLNE)
+        b++;
+    return (dane || (wczesniej && wiekszy)) && d->czesci[b].od + d->czesci[b].mib - d->czesci[a].od >= (int32_t)C1_OKNO_MIN_MIB;
+}
+
+/* The smallest one: a partition made for C1 is rarely larger than the user's other data. */
+int partycja_dla_c1(int i)
+{
+    int j, w = -1;
+    if (i < 0 || i >= n_dyskow)
+        return -1;
+    for (j = 0; j < dyski[i].n_czesci; j++)
+        if (partycja_wolno(i, j) && (w < 0 || dyski[i].czesci[j].mib < dyski[i].czesci[w].mib))
+            w = j;
+    return w;
+}
+
+int inne_systemy(int i)
+{
+    for (int j = 0; j < dyski[i].n_czesci; j++)
+        if (dyski[i].czesci[j].rodzaj != C1_CZ_WOLNE && !c1_czesc(&dyski[i].czesci[j]))
+            return 1;
+    return 0;
+}
+
+int bitlocker(int i)
+{
+    for (int j = 0; j < dyski[i].n_czesci; j++)
+        if (dyski[i].czesci[j].flagi & (int32_t)C1_CZ_FL_BITLOCKER)
+            return 1;
+    return 0;
+}
+
+/* One row of "Gdzie zainstalować C1?" without its description. */
+static void opcja_dodaj(struct opcja *o, int c, const char *tytul, int dostepna, int czesc)
+{
+    o->cel = c;
+    o->tytul = tytul;
+    o->dostepna = dostepna;
+    o->czesc = czesc;
+    o->opis[0] = 0;
+}
+
+int opcje(int i, struct opcja *o)
+{
+    int32_t od = 0, mib = 0;
+    int r = miejsce_dysku(i, &od, &mib), n = 0;
+    char s[24];
+    mapa_rozmiar(mib, s, sizeof s);
+    if (r == MIEJSCE_WOLNE) {
+        int p = partycja_dla_c1(i);
+        opcja_dodaj(&o[n], CEL_OBOK, T("Obok innych systemów"), mib >= (int32_t)C1_OKNO_MIN_MIB, -1);
+        if (o[n].dostepna)
+            snprintf(o[n].opis, sizeof o[n].opis, T("W wolnym miejscu (%s). Windows i inne partycje zostają."), s);
+        else
+            snprintf(o[n].opis, sizeof o[n].opis, T("Za mało wolnego miejsca (%s, potrzeba 16 GB). Zrób więcej w Windowsie:\n"
+                                                  "Zarządzanie dyskami → Zmniejsz wolumin (zostaw je nieprzydzielone)."), s);
+        n++;
+        if (p >= 0) { /* 0.16.0 (ADR 0081): a partition made for C1 in Windows ("Nowy K") */
+            mapa_rozmiar(dyski[i].czesci[p].mib, s, sizeof s);
+            opcja_dodaj(&o[n], CEL_W_PARTYCJI, T("W partycji przygotowanej dla C1"), 1, p);
+            snprintf(o[n++].opis, sizeof o[0].opis, T("C1 zajmie partycję %s (%s). Wszystko na niej zniknie.\n"
+                                                    "Windows i inne partycje zostają."),
+                     s, dyski[i].czesci[p].rodzaj == C1_CZ_WINDOWS ? "NTFS" : T("FAT lub exFAT"));
+        }
+    } else if (r == MIEJSCE_C1) {
+        opcja_dodaj(&o[n], CEL_W_MIEJSCU_C1, T("Od nowa w miejscu C1"), mib >= (int32_t)C1_OKNO_MIN_MIB, -1);
+        if (o[n].dostepna)
+            snprintf(o[n].opis, sizeof o[n].opis, T("C1 zajmie znowu swoje miejsce (%s). Windows i inne partycje zostają."), s);
+        else /* 0.28.0: what is left of a C1, without enough room next to it */
+            snprintf(o[n].opis, sizeof o[n].opis, T("Za mało miejsca (%s, potrzeba 16 GB). Usuń najpierw resztkę C1:\n"
+                                                  "potem C1 poszuka innego wolnego miejsca."), s);
+        n++;
+        opcja_dodaj(&o[n], CEL_USUN, T("Usuń C1 z tego dysku"), 1, -1);
+        snprintf(o[n++].opis, sizeof o[0].opis, "%s", T("Miejsce C1 wróci jako wolne. Twoje pliki w C1 znikną."));
+    }
+    opcja_dodaj(&o[n], CEL_CALY, T("Cały dysk"), 1, -1);
+    snprintf(o[n++].opis, sizeof o[0].opis, "%s", T("Wszystko, co jest na tym dysku, zostanie usunięte."));
+    return n;
+}
+
+int32_t opcja_y(int j)
+{
+    return DYSKI_Y + j * (OPCJA_H + 8);
+}
+
+void rysuj_gdzie(struct c1_obraz *o, const struct c1_motyw *m)
+{
+    struct opcja p[OPCJE];
+    char buf[120];
+    int n = opcje(wybrany, p);
+    c1_tekst(o, C1_CZ_TYTUL, LEWO, GORA + 26, T("Gdzie zainstalować C1?"), c1_kolor(m->tekst, 255), 0);
+    opis_dysku(wybrany, buf, sizeof buf);
+    c1_tekst(o, C1_CZ_MALA, LEWO, GORA + 50, buf, c1_kolor(m->tekst2, 255), 0);
+    mapa_rysuj_pasek(o, m, wybrany, LEWO, GORA + 66, apl.szer - 2 * LEWO);
+    for (int j = 0; j < n; j++) {
+        int32_t y = opcja_y(j), w = apl.szer - 2 * LEWO;
+        uint32_t t = p[j].dostepna ? m->tekst : m->tekst3;
+        if (j == opcja)
+            c1_zaokraglony(o, LEWO, (float)y, (float)w, OPCJA_H, 10, c1_kolor(m->zaznaczenie, 255));
+        else if (hover == 20 + j && p[j].dostepna)
+            c1_zaokraglony(o, LEWO, (float)y, (float)w, OPCJA_H, 10, c1_kolor(m->najechanie, 255));
+        c1_obrys(o, LEWO, (float)y, (float)w, OPCJA_H, 10, j == opcja ? 1.5f : 1.0f,
+                 c1_kolor(j == opcja ? m->akcent : m->tekst, j == opcja ? 255 : 36));
+        c1_obrys(o, LEWO + 16, (float)y + 16, 16, 16, 8, 1.5f, c1_kolor(j == opcja ? m->akcent : t, j == opcja ? 255 : 120));
+        if (j == opcja)
+            c1_zaokraglony(o, LEWO + 20, (float)y + 20, 8, 8, 4, c1_kolor(m->akcent, 255));
+        c1_tekst(o, C1_CZ_TEKST_MOCNA, LEWO + 48, y + 28, p[j].tytul, c1_kolor(t, 255), 0);
+        linie(o, C1_CZ_MALA, LEWO + 48, y + 48, 17, p[j].opis, c1_kolor(p[j].dostepna ? m->tekst2 : m->akcent_tekst, 255), w - 64);
+        /* c1: opis ekranu */
+        snprintf(buf, sizeof buf, "miejsce %d", j + 1); /* the description of the screen */
+        c1_el(C1_EL_WIERSZ, buf, LEWO, y, w, OPCJA_H, j == opcja);
+    }
+}
+
+/* The top of what comes below the bar on S_OBOK (the warning, then the switch). */
+static int32_t pod_paskiem(void)
+{
+    return GORA + 58 + 44 + (mapa_legenda(wybrany, NULL) > 0 ? PASEK_H : 0) + 16;
+}
+
+/* Beside another system: what happens, BitLocker, the switch D1. No typing — nothing of the others goes. */
+void rysuj_obok(struct c1_obraz *o, const struct c1_motyw *m)
+{
+    char buf[200], s[24];
+    int32_t od = 0, mib = 0, y = GORA + 58, w = apl.szer - 2 * LEWO;
+    miejsce_dysku(wybrany, &od, &mib);
+    mapa_rozmiar(mib, s, sizeof s);
+    c1_tekst(o, C1_CZ_TYTUL, LEWO, GORA + 26, T("C1 obok innych systemów"), c1_kolor(m->tekst, 255), 0);
+    snprintf(buf, sizeof buf, T("C1 zajmie wolne miejsce na dysku (%s).\nWindows i inne partycje zostaną nietknięte."), s);
+    linie(o, C1_CZ_TEKST, LEWO, y, 22, buf, c1_kolor(m->tekst, 255), w);
+    mapa_rysuj_pasek(o, m, wybrany, LEWO, y + 44, w);
+    y = pod_paskiem();
+    if (bitlocker(wybrany)) {
+        c1_zaokraglony(o, LEWO, (float)y, (float)w, 92, 10, c1_kolor(m->pole, 255));
+        c1_tekst(o, C1_CZ_TEKST_MOCNA, LEWO + 16, y + 26, T("Najpierw zapisz klucz odzyskiwania BitLockera."),
+                 c1_kolor(m->akcent_tekst, 255), w - 32);
+        linie(o, C1_CZ_MALA, LEWO + 16, y + 48, 17,
+              T("Windows na tym dysku jest zaszyfrowany i po instalacji może raz o niego poprosić.\n"
+              "W Windowsie wyszukaj „Zarządzaj funkcją BitLocker” → „Utwórz kopię zapasową\nklucza odzyskiwania”."),
+              c1_kolor(m->tekst2, 255), w - 32);
+        y += 104;
+    }
+    c1_przelacznik(o, m, LEWO, y + 4, domyslnie, 0);
+    c1_tekst(o, C1_CZ_TEKST_MOCNA, LEWO + 50, y + 18, PRZELACZNIK, c1_kolor(m->tekst, 255), 0);
+    c1_el(C1_EL_PRZYCISK, PRZELACZNIK, LEWO, y, w, 28, (unsigned)domyslnie);
+    c1_tekst(o, C1_CZ_MALA, LEWO + 50, y + 40,
+             domyslnie ? T("Komputer będzie startował z C1. Inny system wybierzesz z menu startowego (F12, Esc albo F8).")
+                       : T("Komputer będzie startował jak dotąd. C1 wybierzesz z menu startowego (F12, Esc albo F8)."),
+             c1_kolor(m->tekst2, 255), w - 50);
+}
+
+int32_t przelacznik_y(void)
+{
+    int32_t od, mib;
+    if (stan != S_OBOK || miejsce_dysku(wybrany, &od, &mib) != MIEJSCE_WOLNE)
+        return -1;
+    return pod_paskiem() + (bitlocker(wybrany) ? 104 : 0);
+}

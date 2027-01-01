@@ -1,0 +1,1 @@
+console=ttyS0 panic=-1 oops=panic c1.rdzen=/dev/vda video.brightness_switch_enabled=0 firmware_class.path=/rdzen/jadro/sterowniki/firmware

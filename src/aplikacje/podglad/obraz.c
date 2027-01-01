@@ -1,0 +1,244 @@
+/* C1 Podgląd — the picture shown and the wallpaper (0.8.2 step 4, ADR 0037). Podgląd never decodes a picture itself:
+ * a dekoder does, through c1_dekodowanie (the dekoder from nadzorca on fd 6, the file piece by piece from skarbiec,
+ * passed on unread). dekoder gives at most BOK × BOK pixels, so the picture fits the window in every turn and can be
+ * zoomed in — and the part of a larger photo in view comes in its own pixels (0.30.0, fragment.h); turning, fitting and zooming are widok.c's. The wallpaper (at most
+ * C1_DEK_MAKS_W × C1_DEK_MAKS_H) goes on to ekran unread (TAPETA_ZDJECIE), as from Pliki. Part of Podgląd (podglad.h). */
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "c1_dekoder.h"
+#include "c1_dekodowanie.h"
+#include "c1_jezyk.h"
+#include "c1_kanal.h"
+#include "c1_log.h"
+#include "c1_memfd.h"
+#include "c1_odbior.h"
+#include "kolejnosc.h"
+#include "podglad.h"
+
+enum cel { CEL_WIDOK = 1, CEL_TAPETA = 2, CEL_FRAGMENT = 3 };
+#define BLAD_PLIK (-1) /* larger than dekoder takes (C1_DEK_MAKS_BAJTY): not even asked */
+
+static struct c1_dekodowanie dek;
+static uint32_t piksele[BOK * BOK];
+static struct stan {
+    uint32_t id, gen;
+    int blad, mpx;     /* C1_DEK_BLAD_* or BLAD_PLIK when there is no picture (mpx: how large the photo is) */
+    int32_t w, h;      /* in piksele */
+    int32_t zw, zh;    /* the photo itself, turned as seen */
+} jest;                /* what piksele hold (id 0: nothing) */
+static uint32_t bez_id, bez_gen; /* a sharp part of this photo could not be had: not asked again */
+static char tapeta_tekst[96];
+const char *tapeta_stan;
+
+static int do_dekodera(const struct c1_dok_wpis *w)
+{
+    return w->rozmiar > 0 && w->rozmiar <= C1_DEK_MAKS_BAJTY;
+}
+
+/* The file is still the picture it was, with the same content. */
+static int aktualna(struct c1_dek_praca *p)
+{
+    const struct c1_dok_wpis *w = wpis(p->id);
+    if (w == NULL || w->generacja != p->gen || !kol_zdjecie(w) || !do_dekodera(w))
+        return 0;
+    p->dlugosc = w->rozmiar;
+    return 1;
+}
+
+static void zadaj(const struct c1_dok_wpis *w, enum cel cel)
+{
+    struct c1_dek_praca p = { w->id, w->generacja, w->rozmiar, cel == CEL_TAPETA ? C1_DEK_MAKS_W : BOK,
+                              cel == CEL_TAPETA ? C1_DEK_MAKS_H : BOK, cel, 0, 0, 0, 0 };
+    c1_dek_zadaj(&dek, &p);
+}
+
+void obraz_zadaj(const struct c1_dok_wpis *w)
+{
+    const struct c1_dek_praca *robi = c1_dek_robi(&dek), *czeka = c1_dek_czeka(&dek);
+    if (w == NULL || (jest.id == w->id && jest.gen == w->generacja) ||
+        (robi != NULL && robi->id == w->id && robi->gen == w->generacja && robi->cel == CEL_WIDOK))
+        return;
+    if (!do_dekodera(w)) { /* too large for dekoder, or empty: no need to ask */
+        jest = (struct stan){ w->id, w->generacja, w->rozmiar > 0 ? BLAD_PLIK : C1_DEK_BLAD_USZKODZONY, 0, 0, 0, 0, 0 };
+        widok_nowy(NULL, 0, 0, 0, 0);
+        return;
+    }
+    if (czeka == NULL || czeka->cel != CEL_TAPETA) /* a wallpaper asked for is not dropped for the next picture */
+        zadaj(w, CEL_WIDOK);
+}
+
+void obraz_tapeta(const struct c1_dok_wpis *w)
+{
+    if (w == NULL || !do_dekodera(w))
+        return;
+    tapeta_stan = T("Przygotowuję tapetę…");
+    c1_log(TAG, "tapeta ze zdjęcia: przygotowanie");
+    zadaj(w, CEL_TAPETA);
+}
+
+int obraz_gotowy(const struct c1_dok_wpis *w)
+{
+    return w != NULL && jest.id == w->id && jest.gen == w->generacja && jest.blad == 0;
+}
+
+int obraz_tresc(const struct c1_komunikat *k, int fd)
+{
+    return c1_dek_tresc(&dek, k, fd);
+}
+
+int obraz_wynik(const struct c1_komunikat *k)
+{
+    return c1_dek_wynik_skarbca(&dek, k);
+}
+
+static void tapeta(const struct c1_dek_wynik *w, int fd)
+{
+    struct c1_komunikat m = c1_komunikat_nowy(C1_KOM_TAPETA_ZDJECIE, 0, w->w, w->h, 0, 0, 0);
+    if (c1_memfd_sprawdz(fd, (size_t)w->w * (size_t)w->h * 4) != 0 || /* ekran checks it again */
+        c1_kanal_wyslij(apl.k.fd, &m, sizeof m, fd) != 0) {
+        tapeta_stan = T("Nie udało się ustawić tapety.");
+        return;
+    }
+    tapeta_stan = T("Tapeta ustawiona.");
+    c1_log(TAG, "tapeta ze zdjęcia: %dx%d wysłana do ekranu", w->w, w->h);
+}
+
+static void blad_tapety(int kod, int mpx)
+{
+    if (kod == C1_DEK_BLAD_DUZY)
+        snprintf(tapeta_tekst, sizeof tapeta_tekst, T("Zdjęcie ma %d Mpx. C1 pokazuje do %d Mpx."), mpx, C1_DEK_MAKS_MPX);
+    else
+        snprintf(tapeta_tekst, sizeof tapeta_tekst, "%s",
+                 kod == C1_DEK_BLAD_PAMIEC ? T("Za mało pamięci, żeby pokazać to zdjęcie.") : T("Tego zdjęcia nie da się odczytać."));
+    tapeta_stan = tapeta_tekst;
+}
+
+/* The part of the photo in view, for the picture still shown. */
+static void fragment(const struct c1_dek_praca *p, const struct c1_dek_wynik *w, int fd)
+{
+    struct fr_czesc cz = { p->cx, p->cy, p->cw, p->ch };
+    if (w->blad != 0) {
+        bez_id = p->id;
+        bez_gen = p->gen;
+    } else if (jest.id == p->id && jest.gen == p->gen && jest.blad == 0) {
+        widok_ostry(&cz, w->w, w->h, fd);
+    }
+}
+
+int obraz_zegar(void)
+{
+    const struct c1_dok_wpis *w = biezace();
+    struct c1_dek_praca p = { 0 };
+    struct fr_czesc cz;
+    int ms = widok_zegar();
+    if (ms >= 0 || !obraz_gotowy(w) || (bez_id == w->id && bez_gen == w->generacja) || c1_dek_robi(&dek) != NULL ||
+        c1_dek_czeka(&dek) != NULL || !widok_fragment(&cz, &p.mw, &p.mh))
+        return ms;
+    p.id = w->id, p.gen = w->generacja, p.dlugosc = w->rozmiar, p.cel = CEL_FRAGMENT;
+    p.cx = cz.x, p.cy = cz.y, p.cw = cz.w, p.ch = cz.h;
+    c1_dek_zadaj(&dek, &p);
+    return ms;
+}
+
+/* The answer of dekoder (c1_dekodowanie). */
+static void zdekodowane(const struct c1_dek_praca *p, const struct c1_dek_wynik *w, int fd)
+{
+    if (w->blad != 0)
+        c1_log(TAG, "obraz: dekoder nie odczytał pliku (%d)", w->blad);
+    if (p->cel == CEL_TAPETA) {
+        if (w->blad != 0)
+            blad_tapety(w->blad, w->mpx);
+        else
+            tapeta(w, fd);
+        return;
+    }
+    if (p->cel == CEL_FRAGMENT) {
+        fragment(p, w, fd);
+        return;
+    }
+    jest = (struct stan){ p->id, p->gen, w->blad, w->mpx, 0, 0, w->zw, w->zh };
+    if (w->blad == 0 && (w->w > BOK || w->h > BOK || c1_memfd_czytaj(fd, piksele, (size_t)w->w * (size_t)w->h * 4) != 0)) {
+        c1_log(TAG, "obraz: odrzucono obraz od dekodera");
+        jest.blad = C1_DEK_BLAD_USZKODZONY;
+    } else if (w->blad == 0) {
+        jest.w = w->w;
+        jest.h = w->h;
+    }
+    widok_nowy(jest.blad == 0 ? piksele : NULL, jest.w, jest.h, jest.zw, jest.zh);
+    if (jest.blad == 0) {
+        int32_t ww, wh;
+        widok_rozmiar(&ww, &wh);
+        c1_log(TAG, "obraz: %dx%d (zdjęcie %dx%d)", (int)ww, (int)wh, (int)jest.zw, (int)jest.zh);
+    }
+}
+
+static void dekoder_odbierz(void)
+{
+    c1_dek_odbierz(&dek);
+}
+
+void obraz_nadzorca(void)
+{
+    for (int n = 0; n < 8; n++) {
+        struct c1_komunikat k;
+        int fd = -1;
+        enum c1_odbior_wynik w = c1_odbierz_komunikat(FD_NADZORCA, 0, C1_KIER_OD_NADZORCY, &k, &fd);
+        if (w == C1_ODB_PUSTO)
+            break;
+        if (w == C1_ODB_KONIEC) {
+            apl.kanaly[KANAL_NADZORCA].fd = -1;
+            break;
+        }
+        if (w == C1_ODB_JEST && k.typ == C1_KOM_DEKODER_KANAL && fd >= 0) {
+            c1_dek_kanal(&dek, fd); /* taken (or closed) there */
+            fd = -1;
+        }
+        if (fd >= 0)
+            close(fd);
+    }
+}
+
+void obraz_start(void)
+{
+    dek = (struct c1_dekodowanie){ .apl = &apl, .kanal = KANAL_DEKODER, .nadzorca = FD_NADZORCA,
+                                   .skarbiec = -1, .zrodlo = &zrodlo, .aktualna = aktualna,
+                                   .gotowe = zdekodowane, .fd = -1 };
+    apl.kanaly[KANAL_DEKODER].fd = -1;
+    apl.kanaly[KANAL_DEKODER].dane = dekoder_odbierz;
+}
+
+/* ---- drawing ---- */
+
+static void tekst_bledu(char *t, size_t n)
+{
+    if (jest.blad == C1_DEK_BLAD_DUZY)
+        snprintf(t, n, T("Zdjęcie ma %d Mpx. C1 pokazuje do %d Mpx."), jest.mpx, C1_DEK_MAKS_MPX);
+    else if (jest.blad == BLAD_PLIK)
+        snprintf(t, n, T("Plik jest za duży. C1 pokazuje zdjęcia do %u MB."), (unsigned)(C1_DEK_MAKS_BAJTY >> 20));
+    else if (jest.blad == C1_DEK_BLAD_PAMIEC)
+        snprintf(t, n, T("Za mało pamięci, żeby pokazać to zdjęcie."));
+    else
+        snprintf(t, n, T("Tego zdjęcia nie da się odczytać."));
+}
+
+void obraz_rysuj(struct c1_obraz *o, const struct c1_motyw *m, const struct c1_dok_wpis *w, int32_t *zw, int32_t *zh)
+{
+    char t[96];
+    int ten = w != NULL && jest.id == w->id && jest.gen == w->generacja;
+    int32_t sx = OBSZAR_X + OBSZAR_W / 2, sy = OBSZAR_Y + OBSZAR_H / 2;
+    *zw = ten && jest.blad == 0 ? jest.zw : 0;
+    *zh = ten && jest.blad == 0 ? jest.zh : 0;
+    if (w == NULL)
+        return;
+    if (ten && jest.blad == 0 && widok_rysuj(o))
+        return;
+    if (ten)
+        tekst_bledu(t, sizeof t);
+    else
+        snprintf(t, sizeof t, T("Wczytywanie…"));
+    c1_ikona(o, C1_IK_OBRAZ, (float)sx - 24, (float)sy - 56, 48, c1_kolor(0xaba79f, 255));
+    c1_tekst(o, C1_CZ_TEKST, sx - c1_tekst_szer(C1_CZ_TEKST, t) / 2, sy + 24, t, c1_kolor(0xeeebe5, 255), OBSZAR_W - 32);
+    (void)m;
+}

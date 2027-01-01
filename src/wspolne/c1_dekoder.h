@@ -1,0 +1,36 @@
+/* C1 — the picture decoder (0.8.0 step 4, ADR 0032): limits and results shared by dekoder, nadzorca, Pliki and ekran.
+ *
+ * dekoder turns one picture file (PNG, JPEG, BMP, GIF and WebP — of an animation its first frame; the types of family "obrazy" in
+ * C1_TYPY) into pixels and ends (a new process for every picture). The file comes in pieces of C1_DOK_KAWALEK, as
+ * skarbiec gives them (0.8.2 step 3). It gives at most C1_DEK_MAKS_W × C1_DEK_MAKS_H pixels (the wallpaper), shrunk
+ * with the photo's proportions and turned as the camera says (EXIF orientation), as 32-bit premultiplied 0xAARRGGBB,
+ * row after row, in a sealed memfd (C1_KOM_DEK_PIKSELE). */
+#ifndef C1_DEKODER_H
+#define C1_DEKODER_H
+
+#define C1_DEK_MAKS_W 2560 /* the largest picture dekoder gives (the wallpaper photo) */
+#define C1_DEK_MAKS_H 1600
+
+/* The limits of dekoder — one table (0.8.2 step 3; measured: docs/komponenty/dekoder.md). Memory, not safety, sets
+ * them: the file, its pixels (4 bytes each) and the decoder's work area (a progressive JPEG keeps all its
+ * coefficients) must fit in C1_DEK_PAMIEC together, or dekoder refuses before taking any of it. nadzorca makes the
+ * sandbox (profile.c) from the same numbers and lowers them on a computer with little memory (dekoder.c). */
+#define C1_DEK_MAKS_BAJTY (128u << 20)      /* the file (a photo of 100 Mpx is 20–60 MB) */
+#ifndef C1_DEK_MAKS_MPX /* the fuzzer has a smaller one (Makefile): an input of 100 Mpx is no error, only slow under ASan */
+#define C1_DEK_MAKS_MPX 100                 /* a photo larger than this (in the file) is not decoded */
+#endif
+#define C1_DEK_MAKS_PIKSELI (C1_DEK_MAKS_MPX * 1000000u)
+#define C1_DEK_PAMIEC (1024u << 20)         /* the file + pixels + work area (100 Mpx progressive: 0.85 GiB) */
+#define C1_DEK_ZAPAS (128u << 20)           /* code, stacks, the decoder itself and the picture it gives */
+#define C1_DEK_PAMIEC_RAM 6                 /* never more than 1/6 of the computer's memory (8 GB: the full limit) … */
+#define C1_DEK_PAMIEC_MIN (384u << 20)      /* … but never less than this (the limit of 0.8.0–0.8.1: 24 Mpx) */
+
+/* Results of dekoder (C1_KOM_DEK_BLAD a) */
+#define C1_DEK_BLAD_FORMAT (-40)     /* not a picture C1 reads */
+#define C1_DEK_BLAD_DUZY (-41)       /* more than C1_DEK_MAKS_MPX (b = the photo's Mpx, rounded up) */
+#define C1_DEK_BLAD_USZKODZONY (-42) /* the file is damaged or cut off */
+#define C1_DEK_BLAD_PAMIEC (-43)     /* it does not fit in the memory dekoder has */
+#define C1_DEK_BLAD_MIN (-43)
+#define C1_DEK_MPX_MAKS 100000       /* the largest b of C1_DEK_BLAD_DUZY (more is said as this) */
+
+#endif

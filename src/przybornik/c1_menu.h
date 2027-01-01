@@ -1,0 +1,137 @@
+/* C1 przybornik — the menu under the right mouse button (0.8.2 step 5, L22): one look and one list of rows for the
+ * desktop (gui, its own panel) and Pliki (drawn in its window). The look is the desktop's from 0.7.5 (ADR 0026, sketch
+ * A "Kafelki"): a rounded panel in the window colour of the theme, rows of 36 px, a hairline between groups.
+ *
+ * What a file's menu offers is decided here once (c1_menu_pliku, c1_menu_za_pomoca, c1_menu_bez_aplikacji): the
+ * caller only says where the file is and does what the chosen row says (C1_MA_*). Pure functions without system calls
+ * or allocation — tested on the host (testy/host/test_menu.c). */
+#ifndef C1_MENU_H
+#define C1_MENU_H
+
+#include <stdint.h>
+
+#include "c1_jezyk.h"
+#include "c1_komunikat.h"
+#include "c1_okno.h"
+#include "c1_rysuj.h"
+
+#define C1_MENU_SZER 232     /* the width of a menu */
+#define C1_MENU_SZER_POD 280 /* "Otwórz za pomocą": "Zawsze otwieraj tą aplikacją" needs more */
+#define C1_MENU_SZER_PYTANIE 300 /* the window of a question when dragging (0.8.2 step 6, c1_przeciaganie) */
+#define C1_MENU_WIERSZ 36
+#define C1_MENU_KRESKA 9
+#define C1_MENU_LINIA 18     /* a line of small text (a hint under a muted row, a message) */
+#define C1_MENU_MARG 16      /* room for the shadow around the body */
+#define C1_MENU_MAKS 12      /* rows at most */
+#define C1_MENU_WYS_MAKS 340 /* the highest menu of a file or message (panels of the desktop are this high) */
+
+/* A file no application opens: the message at its icon on the desktop (double click), and the short one — the
+ * footer of Pliki (double click, "Otwórz") and the hint under a muted "Otwórz" in the menu. */
+#define C1_MENU_BEZ_APLIKACJI_KROTKO T("C1 nie ma jeszcze aplikacji do tego typu pliku")
+#define C1_MENU_BEZ_APLIKACJI \
+    T("C1 nie ma jeszcze aplikacji do tego typu pliku. Możesz go przechowywać, przenosić i usuwać.")
+
+/* a row to click / a hairline / text only (small, wrapped; `mocna`: the title — Medium 15, wrapped too) */
+enum c1_menu_styl { C1_MS_WIERSZ = 0, C1_MS_KRESKA, C1_MS_TEKST };
+
+struct c1_menu_poz {
+    char tekst[256]; /* a question names a folder and a file (0.8.2 step 6) */
+    char podpowiedz[96];    /* under a muted row: why it is muted (small text, wrapped); "": nothing */
+    int akcja, arg;         /* what the caller does (C1_MA_* for a file), e.g. arg = an application */
+    uint8_t styl, wyszarzona, mocna, akcent, podmenu, zaznaczona;
+};
+
+struct c1_menu {
+    struct c1_menu_poz p[C1_MENU_MAKS];
+    int n;
+    int32_t szer;
+};
+
+void c1_menu_zacznij(struct c1_menu *m, int32_t szer);
+/* A row (never NULL: a full menu returns a row nobody sees). */
+struct c1_menu_poz *c1_menu_dodaj(struct c1_menu *m, const char *tekst, int akcja, int arg);
+void c1_menu_kreska(struct c1_menu *m);
+struct c1_menu_poz *c1_menu_tekst(struct c1_menu *m, const char *tekst); /* text only, wrapped to the width */
+
+int32_t c1_menu_wys(const struct c1_menu *m);
+int32_t c1_menu_y(const struct c1_menu *m, int i); /* the top of row i in the body */
+/* Draws the body with its top left at (x, y); the shadow needs C1_MENU_MARG around it. `najechana`: -1 none. */
+void c1_menu_rysuj(struct c1_obraz *o, const struct c1_motyw *mt, const struct c1_menu *m, int32_t x, int32_t y,
+                   int najechana);
+/* Its rows as elements of the screen's description (0.10.2 step 2; c1_menu_rysuj does it — a caller whose rows hold
+ * the user's text, a session's name, draws the menu and then gives a copy with neutral names). */
+void c1_menu_el(const struct c1_menu *m, int32_t x, int32_t y);
+/* The row to click under (x, y) relative to the body (not a hairline, text, nor a muted row), or -1. */
+int c1_menu_pod(const struct c1_menu *m, int32_t x, int32_t y);
+/* "Otwórz 120,300; Usuń 120,336": the centre of every row to click, the body at (x, y) — the tests click by it (in screen
+ * px: at a scale, ADR 0089). */
+void c1_menu_opis(const struct c1_menu *m, int32_t x, int32_t y, char *buf, size_t n);
+
+/* Where the body goes: at the pointer (px, py), to the left of it / above it when it would leave the area w × h. */
+void c1_menu_polozenie(const struct c1_menu *m, int32_t px, int32_t py, int32_t w, int32_t h, int32_t *x, int32_t *y);
+/* Where the submenu of row `i` goes (the menu's body at x, y): beside it on the right, or on the left without room. */
+void c1_menu_podmenu_polozenie(const struct c1_menu *m, int i, const struct c1_menu *pod, int32_t x, int32_t y,
+                               int32_t w, int32_t h, int32_t *px, int32_t *py);
+
+/* ---- the menu of a file or folder (one list for the desktop and Pliki) ---- */
+enum c1_menu_akcja {
+    C1_MA_OTWORZ = 1, /* the default application of the type, a folder: into it */
+    C1_MA_ZA_POMOCA,  /* the submenu (c1_menu_za_pomoca) */
+    C1_MA_APLIKACJA,  /* in the submenu: open in program `arg` — an application of C1 or a zone's (c1_program_strefy) */
+    C1_MA_ZAWSZE,     /* in the submenu: "Zawsze otwieraj tą aplikacją" on / off (the menu stays) */
+    C1_MA_POKAZ,      /* the desktop: Pliki at this file */
+    C1_MA_NAZWA,
+    C1_MA_USUN,       /* to Kosz */
+    C1_MA_PRZYWROC,   /* Kosz */
+    C1_MA_NA_ZAWSZE,  /* Kosz: "Usuń na zawsze" */
+    C1_MA_IMPORTUJ,   /* the USB stick */
+    C1_MA_WYSLIJ_DO,  /* 0.11.0 step 3 (ADR 0052): the submenu of the sessions (c1_menu_sesji) */
+    C1_MA_DO_SESJI,   /* in "Wyślij do": a copy to the session of zone `arg` */
+    C1_MA_W_SESJI,    /* in "Otwórz za pomocą": a copy to the session of zone `arg`, opened in a new tab */
+    C1_MA_NA_PENDRIVE, /* 0.30.0 (ADR 0116): a copy onto stick `arg` */
+};
+enum c1_menu_miejsce { C1_MM_PLIKI = 1, C1_MM_PULPIT, C1_MM_KOSZ, C1_MM_PENDRIVE,
+                       C1_MM_PENDRIVE_ZAPIS /* a stick C1 can write on */ };
+
+/* The rows for an entry (`folder` 1: a folder; `typ`: the file's type) shown in `gdzie`; `strefy` here and below: the
+ * zones that take files now (C1_UST_PROGRAMY). */
+void c1_menu_pliku(struct c1_menu *m, enum c1_menu_miejsce gdzie, int folder, int typ, uint32_t strefy);
+/* "Kopiuj na „KINGSTON”" in the menu of a file, a folder or many entries: after "Wyślij do", before the last hairline. */
+void c1_menu_na_pendrive(struct c1_menu *m, int nr, const char *nazwa);
+/* The menu of many entries selected (0.8.2 step 6, Pliki): "Zaznaczone: 12", then what can be done to all of them —
+ * Otwórz (0.28.7: up to C1_MENU_OTWORZ_NARAZ, each file in its program), Usuń; in Kosz Przywróć, Usuń na zawsze; on the
+ * stick Importuj. */
+#define C1_MENU_OTWORZ_NARAZ 8
+void c1_menu_wielu(struct c1_menu *m, enum c1_menu_miejsce gdzie, int ile);
+/* The name of a program as the user sees it: "Notatki", "LibreOffice", "Przeglądarka · Ogólna" (`buf`: room for it). */
+const char *c1_program_nazwa(int program, char *buf, size_t n);
+/* The kind of files `typ` stands for in a list of kinds (Ustawienia → Aplikacje, the Sklep), in the user's language: its
+ * family with a capital letter ("Obrazy"), or the type itself ("Dokument PDF") when it has none. */
+const char *c1_rodzaj_nazwa(int typ, char *buf, size_t n);
+/* "Otwórz za pomocą": the programs that open `typ` (C1_OTWIERANIE, C1_OTWIERANIE_STREF), the one that opens it now
+ * (`ustawienie`: C1_UST_OTWIERANIE of the type) marked; with two or more, "Zawsze otwieraj tą aplikacją" (`zawsze`:
+ * ticked); then the sessions of the browser that are not among them (C1_MA_W_SESJI) — they open any type. */
+void c1_menu_za_pomoca(struct c1_menu *m, int typ, int ustawienie, uint32_t strefy, int zawsze);
+/* The zones a file can be sent to: the browser's sessions ("Przeglądarka · Ogólna") and the installed applications from
+ * the Sklep ("LibreOffice"), each a row of `akcja` (C1_MA_DO_SESJI) with the zone in arg. The submenu of "Wyślij do". */
+void c1_menu_sesji(struct c1_menu *m, int akcja, uint32_t strefy);
+/* The submenu of row `wiersz` of a file's menu: "Otwórz za pomocą" (c1_menu_za_pomoca) or "Wyślij do". */
+void c1_menu_podmenu(struct c1_menu *m, int akcja_wiersza, int typ, int ustawienie, uint32_t strefy, int zawsze);
+/* The same for the programs a[0..n), `teraz` marked (c1_menu_za_pomoca: those of a type). */
+void c1_menu_programow(struct c1_menu *m, const int *a, int n, int teraz, int zawsze);
+/* "Zawsze otwieraj tą aplikacją" (and Ustawienia → Aplikacje): the C1_KOM_USTAW messages that make `program` the default
+ * of `typ` — and of every type of its family it opens, as one row of Ustawienia shows them (room: C1_TYPY_MAKS). How
+ * many; 0 when `program` does not open `typ`. ekran takes them from Ustawienia, Pliki and the desktop. */
+int c1_menu_zawsze(int typ, int program, struct c1_komunikat *ust);
+/* The message for a file no program opens: its type and why — or which application from the Sklep opens it, on the
+ * desktop "Pokaż w Plikach". */
+void c1_menu_bez_aplikacji(struct c1_menu *m, int typ, int pokaz);
+/* Why nothing opens `typ`, short (the footer of Pliki, the hint under a muted "Otwórz"): C1_MENU_BEZ_APLIKACJI_KROTKO, or
+ * the application of the Sklep to install; into `buf`. */
+const char *c1_menu_czemu_nic(int typ, char *buf, size_t n);
+
+/* Text wrapped at spaces to `szer` px (a word longer than the line: between characters): `linia` gets every line and
+ * its number (NULL: only counts); returns how many lines. The menu's rows and Pliki's details (0.10.7 step 3). */
+int c1_zawin(const char *t, int32_t szer, enum c1_cz cz, void (*linia)(const char *, int, void *), void *kontekst);
+
+#endif

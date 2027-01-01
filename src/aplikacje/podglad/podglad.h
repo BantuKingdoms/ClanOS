@@ -1,0 +1,94 @@
+/* C1 Podgląd — state shared by the modules (0.8.2 step 4, ADR 0037):
+ *   main.c      the window: the picture, the floating bar (‹ "3 z 27" ›, the buttons), the label with the name and
+ *               details, keys and the mouse
+ *   dane.c      skarbiec (fd 4) or a USB stick: the pictures Podgląd may see, Kosz, the file picker; the file to open (fd 5)
+ *   obraz.c     the picture shown and the wallpaper — through a dekoder (c1_dekodowanie, fd 6 to nadzorca)
+ *   widok.c     the view: turning, fitting, zooming (− +) with a short animation, dragging; fast while it moves
+ *   fragment.c  the part of a large photo in view, in its own pixels (0.30.0; pure functions, host test)
+ *   skala.c     the fast way: smaller copies of the picture, bilinear sampling (pure functions, host test, 0.8.5)
+ *   kolejnosc.c the order of the pictures (pure functions, host test) */
+#ifndef C1_PODGLAD_H
+#define C1_PODGLAD_H
+
+#include <stdint.h>
+
+#include "c1_aplikacja.h"
+#include "c1_dokument.h"
+#include "fragment.h"
+#include "c1_zrodlo.h"
+
+#define TAG "C1-PODGLAD"
+#define FD_SKARBIEC 4
+#define FD_PLIK 5      /* nadzorca: the file to open (PLIK_OTWORZ) */
+#define FD_NADZORCA 6  /* nadzorca: a dekoder for one picture (DEKODER → DEKODER_KANAL) */
+#define KANAL_SKARBIEC 0 /* apl.kanaly[] */
+#define KANAL_PLIK 1
+#define KANAL_NADZORCA 2
+#define KANAL_DEKODER 3
+#define KANAL_PENDRIVE 4 /* 0.30.0: the czytnik of the USB stick the picture is on */
+
+/* Layout (window coordinates; sketch C chosen by the owner, docs/WYGLAD.md): the picture on the whole window, a floating
+ * bar at the bottom, the name and details on a label at the top left */
+#define OKNO_SZER 960                         /* the window wanted; on a small screen it is smaller (c1_apl: elastyczne) */
+#define OKNO_WYS 640
+#define SZER apl.szer
+#define WYS apl.wys
+#define OBSZAR_X 1                            /* where the picture may be: never enlarged above 100 % */
+#define OBSZAR_Y C1_OKNO_TYTUL
+#define OBSZAR_W (SZER - 2)
+#define OBSZAR_H (WYS - C1_OKNO_TYTUL - C1_OKNO_PROMIEN) /* above the rounded corners */
+#define BOK 1600 /* dekoder gives at most BOK × BOK (C1_DEK_MAKS_H): any turn fits, and zooming in has pixels to show */
+#define PASEK_H 44                            /* the floating bar */
+#define PASEK_Y (WYS - 16 - PASEK_H)
+
+extern struct c1_apl apl;
+extern struct c1_dok_wpis wpisy[C1_DOK_MAKS]; /* what skarbiec lets Podgląd see: pictures of the folders it was given */
+extern int n_wpisow;
+extern int zdjecia[C1_DOK_MAKS], n_zdjec;     /* the pictures of the folder of the one shown, in order (indexes into wpisy) */
+extern int pozycja;                           /* of the one shown among them (-1: none) */
+extern const char *komunikat;                 /* a message in the bar (NULL: none) */
+
+/* dane.c */
+extern struct c1_zrodlo zrodlo;               /* skarbiec, or a USB stick (0.30.0) */
+void dane_start(void);
+int z_pendrive(void);                         /* the picture shown is on a USB stick: read only */
+const struct c1_dok_wpis *wpis(uint32_t id);
+const struct c1_dok_wpis *biezace(void);      /* the picture shown, or NULL */
+void pokaz(int poz);                          /* show the picture at position `poz` of zdjecia */
+void do_kosza(void);                          /* the picture shown into Kosz (D2: no question; Kosz keeps it 30 days) */
+void wybierz(void);                           /* "Otwórz…": the file picker with pictures only */
+
+/* obraz.c */
+void obraz_start(void);
+void obraz_zadaj(const struct c1_dok_wpis *w); /* decode it for the window (if not done already) */
+void obraz_tapeta(const struct c1_dok_wpis *w);
+int obraz_gotowy(const struct c1_dok_wpis *w); /* its picture is decoded and shown */
+int obraz_tresc(const struct c1_komunikat *k, int fd); /* DOK_TRESC: 1 when it was a piece of a picture */
+int obraz_wynik(const struct c1_komunikat *k);         /* DOK_WYNIK: 1 when a piece could not be read */
+int obraz_zegar(void);                        /* the clock of the view; a sharp part asked for when it stands still */
+void obraz_nadzorca(void);                    /* fd 6 can be read: DEKODER_KANAL */
+/* Draws the picture of `w` (or why there is none) centred in the area; the size of the photo into *zw × *zh
+ * (0 while unknown). */
+void obraz_rysuj(struct c1_obraz *o, const struct c1_motyw *m, const struct c1_dok_wpis *w, int32_t *zw, int32_t *zh);
+extern const char *tapeta_stan;               /* how setting the wallpaper goes (NULL: nothing) */
+
+/* widok.c — the view: turned, fitted, zoomed (with a short animation), moved by dragging */
+/* The picture from dekoder (NULL: none), fitted, not turned; the photo itself has zdj_w × zdj_h pixels. */
+void widok_nowy(const uint32_t *px, int32_t w, int32_t h, int32_t zdj_w, int32_t zdj_h);
+/* 0.30.0: 1 when the view stands still and the photo has more to show there than the picture: the part, how large at most. */
+int widok_fragment(struct fr_czesc *cz, int32_t *mw, int32_t *mh);
+void widok_ostry(const struct fr_czesc *cz, int32_t w, int32_t h, int fd); /* it came: w × h pixels in the memfd */
+void widok_obroc(void);                       /* R: a quarter turn to the right (the file stays as it is) */
+int widok_mozna(int krok);                    /* whether widok_powieksz(krok) would change anything */
+void widok_powieksz(int krok);                /* +1 / -1 a level in or out, 0 fitted again */
+/* 0.30.0 (ADR 0115): around the point (x, y) of the window — it stays where it is */
+void widok_kolko(int32_t x, int32_t y, double zabki); /* the wheel: notches, > 0 in */
+void widok_szczypanie(int faza, int32_t x, int32_t y, double razy); /* two fingers: C1_SZCZYP_*, × since the start */
+int widok_powiekszony(void);                  /* larger than fitted: dragging moves it */
+void widok_przesun(int32_t dx, int32_t dy);   /* dragged by dx, dy interface pixels */
+int widok_zegar(void);                        /* the animation: ms to its next frame, -1 none */
+int widok_rysuj(struct c1_obraz *o);          /* 1 when drawn */
+void widok_rozmiar(int32_t *w, int32_t *h);   /* the view, in screen px (ADR 0089) */
+int widok_prostokat(int32_t *x, int32_t *y, int32_t *w, int32_t *h); /* interface px under it; 1 when it covers them (opaque) */
+
+#endif

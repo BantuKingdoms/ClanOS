@@ -1,0 +1,46 @@
+/* C1 Zasoby — which devices the panels show (0.24.1, the owner's wish of 2026-12-19: "zakładki pokazują modele urządzeń",
+ * as the Task Manager of Windows does): the processor's name (modele.c), the network card's from nadzorca's ZASOBY_SPRZET (numbers, checked field by field) and the
+ * table of names (modele.c); the graphics cards' — karta.c (0.24.2). The title row of every panel: the badge's name on the left, the
+ * device's name on the right. Part of Zasoby (zasoby.h). */
+#include <stdio.h>
+#include <string.h>
+
+#include "c1_log.h"
+#include "modele.h"
+#include "zasoby.h"
+
+static struct {
+    int znany;
+    int32_t siec_v, siec_d, flagi;
+} sprzet;
+
+void sprzet_dane(const struct c1_komunikat *k)
+{
+    if (!sprzet.znany || sprzet.siec_v != k->c || sprzet.siec_d != k->d || sprzet.flagi != k->e) /* once per change:
+                                                                       * the numbers are no secret, only devices */
+        c1_log(TAG, "urządzenia: sieć %04x:%04x (%d)", (unsigned)k->c, (unsigned)k->d, (int)k->e);
+    sprzet.znany = 1;
+    sprzet.siec_v = k->c, sprzet.siec_d = k->d, sprzet.flagi = k->e;
+}
+
+void siec_model(char *buf, size_t n)
+{
+    model_urzadzenia(buf, n, (uint16_t)sprzet.siec_v, (uint16_t)sprzet.siec_d, sprzet.flagi & C1_SPRZET_SIEC_USB);
+}
+
+/* The title row of a panel at y: the name in the titles' style, the device right-aligned (cut with "…" to fit). */
+void tytul_panelu(struct c1_obraz *o, const struct c1_motyw *m, int32_t y, const char *nazwa, const char *model)
+{
+    int32_t sz = c1_tekst(o, C1_CZ_TYTUL, PANEL_X, y + 26, nazwa, c1_kolor(m->tekst, 255), 0) + 24;
+    int32_t w = c1_tekst_szer(C1_CZ_TEKST, model), maks = PANEL_W - sz;
+    char el[64];
+    /* c1: opis ekranu */
+    snprintf(el, sizeof el, "%s, urządzenie", nazwa); /* the processor differs between the computers of the tests */
+    zmienna(PANEL_X + sz, y, maks, TYTUL_H - 12, el);
+    c1_prostokat(o, PANEL_X, y + TYTUL_H - 8, PANEL_W, 1, c1_kolor(m->tekst, 20));
+    if (model[0] == '\0' || maks < 40)
+        return;
+    if (w > maks)
+        w = maks;
+    c1_tekst(o, C1_CZ_TEKST, PANEL_X + PANEL_W - w, y + 26, model, c1_kolor(m->tekst2, 255), maks);
+}

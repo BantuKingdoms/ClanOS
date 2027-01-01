@@ -1,0 +1,52 @@
+/* C1 lacznik — the connector's protocols (protokoly.c; 0.10.0 step 2, ADR 0043 T9): SOCKS5 (RFC 1928) as the browser in
+ * the zone speaks it through the relay, and DNS (RFC 1035, A records only) to the server the router gave. Pure code:
+ * bytes in, a decision out — no I/O (rozmowa.c does it), tested on the host (test_lacznik) and fuzzed (fuzz_lacznik). Everything from the zone is hostile; so is every DNS answer (anyone on the home network can send one). */
+#ifndef C1_LACZNIK_PROTOKOLY_H
+#define C1_LACZNIK_PROTOKOLY_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "c1_socks.h"
+#include "c1_uslugi.h"
+
+#define NAZWA_MAKS 253 /* a DNS name without its final dot */
+
+struct socks_cel {
+    uint32_t adres;            /* IPv4 (host order); 0: a name to look up */
+    uint16_t port;
+    char nazwa[NAZWA_MAKS + 1];
+};
+
+/* The greeting (VER, NMETHODS, METHODS): 0 more bytes needed, 1 fine (method "no authentication" offered; *zuzyte
+ * bytes used), -1 not SOCKS5 or no method we take (reply 05 FF and close). */
+int socks_powitanie(const uint8_t *b, size_t n, size_t *zuzyte);
+/* The request (VER, CMD, RSV, ATYP, address, port): 0 more needed, 1 fine (*c filled, *zuzyte used), or −(reply code)
+ * for what we refuse: −SOCKS_POLECENIE (BIND, UDP), −SOCKS_TYP_ADRESU (IPv6), −SOCKS_BLAD (anything malformed: a wrong
+ * version, a reserved byte, port 0, a bad name). */
+int socks_prosba(const uint8_t *b, size_t n, size_t *zuzyte, struct socks_cel *c);
+/* A host name we look up: letters, digits, "-", "_", labels of 1..63 separated by single dots, 1..NAZWA_MAKS bytes. */
+int nazwa_dobra(const char *s, size_t n);
+/* A dotted IPv4 address ("93.184.216.34"): 1 and *a (host order), else 0. */
+int nazwa_ipv4(const char *s, uint32_t *a);
+
+/* The question "A, IN" for `nazwa` with identifier `id`, recursion desired: its length, or 0 (does not fit / bad). */
+size_t dns_zapytanie(uint8_t *b, size_t maks, uint16_t id, const char *nazwa);
+/* The answer to our question (id, the same name — case does not matter — type A, class IN): 1 and *adres (the first
+ * A record in the answer section, host order, c1_siec_serwer_dobry), 0 an answer without one (no such name, an error),
+ * −1 not an answer to it or malformed (ignored: the right one may still come). Names in records are skipped with their
+ * compression pointers, every pointer backwards and at most a bounded number of them. */
+int dns_odpowiedz(const uint8_t *b, size_t n, uint16_t id, const char *nazwa, uint32_t *adres);
+
+/* 0.10.5 step 2 (ADR 0046): the download zone (a row of C1_STREFY without a window) reaches only the hosts of GitHub's
+ * releases — one table — and C1 itself: the name LACZNIK_POBRANE, port 1, is the socket nadzorca gives to the writing
+ * program (the bytes downloaded go there). An address given as numbers: only in the test of updates (the test server on
+ * QEMU's "router"). Other zones: every name as before (nadzorca checks the address, D3). */
+#define C1_HOSTY_POBIERANIA(X) X("github.com") X("objects.githubusercontent.com") X("release-assets.githubusercontent.com")
+#define LACZNIK_POBRANE "pobrane.c1"
+enum { CEL_ODMOWA = -1, CEL_SIEC = 0, CEL_POBRANE = 1 };
+/* 0.14.0 step 1 (ADR 0066): by the zone's permissions (C1_ZGODA_* of its row) — INTERNET: every name and address;
+ * HOSTY: the list above and LACZNIK_POBRANE; neither: nothing at all (CEL_ODMOWA). */
+int lacznik_cel(const struct socks_cel *c, unsigned zgody, int test);
+
+#endif

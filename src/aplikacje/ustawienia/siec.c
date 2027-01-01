@@ -1,0 +1,370 @@
+/* C1 Ustawienia — Sieć (0.9.0 step 7, D1: sketch B): one tile per network card of the computer, with a pill of its
+ * state. Since 0.9.1 (D1: sketch A) two tabs under the title: "Wi-Fi" (wifi.c) and "Karty sieciowe" (the tiles). From nadzorca on fd 4 (one way, sender UID 0 checked): SIEC_STAN (the state, how many cards), then SIEC_KARTA
+ * 0..n-1 (identifier, kind, flags) — only numbers; the names are the table below. Part of Ustawienia (ustawienia.h). */
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#include "c1_czas.h"
+#include "c1_jezyk.h"
+#include "c1_log.h"
+#include "c1_siec.h"
+#include "c1_teraz.h"
+#include "c1_wifi.h"
+#include "ustawienia.h"
+
+/* Names of the cards C1 has met (the owner's computers, virtual machines, popular ones): one row each.
+ * X(on USB, vendor, device, name). A card that is not here shows its kind and identifier — that is how a new row
+ * comes. */
+#define C1_KARTY_SIECIOWE(X)                                         \
+    X(0, 0x8086, 0x1502, "Intel 82579LM")         /* ThinkPad X230 */ \
+    X(0, 0x8086, 0x1503, "Intel 82579V")                              \
+    X(0, 0x8086, 0x10d3, "Intel 82574L")          /* QEMU e1000e */   \
+    X(0, 0x8086, 0x100e, "Intel PRO/1000 MT")     /* VirtualBox, QEMU e1000 */ \
+    X(0, 0x1022, 0x2000, "AMD PCnet-FAST III")    /* VirtualBox "Other", QEMU pcnet */ \
+    X(0, 0x8086, 0x0082, "Intel Centrino Advanced-N 6205")            \
+    X(0, 0x8086, 0x0085, "Intel Centrino Advanced-N 6205")            \
+    X(0, 0x8086, 0x088e, "Intel Centrino Advanced-N 6235")            \
+    X(0, 0x8086, 0x4238, "Intel Centrino Ultimate-N 6300")            \
+    X(0, 0x10ec, 0x8136, "Realtek RTL8101/8106 (10/100)")             \
+    X(0, 0x10ec, 0x8168, "Realtek RTL8111/8168")                      \
+    X(0, 0x168c, 0x0042, "Qualcomm Atheros QCA9377")                  \
+    X(0, 0x14c3, 0x0616, "MediaTek MT7922 (Wi-Fi 6E)")                \
+    X(0, 0x14c3, 0x7922, "MediaTek MT7922 (Wi-Fi 6E)")                \
+    X(0, 0x14c3, 0x7961, "MediaTek MT7921 (Wi-Fi 6)")                 \
+    X(0, 0x14c3, 0x7902, "MediaTek MT7902 (Wi-Fi 6)")                 \
+    X(0, 0x14c3, 0x7925, "MediaTek MT7925 (Wi-Fi 7)")                 \
+    X(0, 0x1af4, 0x1000, T("Karta wirtualna (virtio)"))                  \
+    X(0, 0x1af4, 0x1041, T("Karta wirtualna (virtio)"))                  \
+    X(0, 0x15ad, 0x07b0, T("Karta wirtualna VMware (VMXNET3)"))          \
+    X(1, 0x0bda, 0x8153, "Realtek RTL8153 (USB)")
+
+#define KAFEL_Y (SIEC_Y - 8)
+#define KAFEL_H 64
+#define KAFEL_ODST 12
+#define KAFLE_MAKS 3 /* what fits in the window; 2 when the details are shown under them */
+#define SZCZ_WIERSZ 22
+#define SZALWIA 0x8a9a7bu /* the "connected" dot (WYGLAD: the palette of Miejsce) */
+
+static struct {
+    int znany, stan, n, od, zegar;
+} s;
+static struct {
+    uint32_t id;
+    int rodzaj, flagi;
+    int szczegoly, predkosc, dupleks; /* SIEC_SZCZEGOLY came (after this card's SIEC_KARTA) */
+    uint8_t mac[6];
+    char sterownik[C1_SIEC_STEROWNIK_MAKS + 1];
+    uint32_t adres, router;
+    int prefiks;
+} karty[C1_SIEC_LISTA_MAKS];
+static char zalogowane[200];
+static int zakladka = -1; /* 0 Wi-Fi, 1 the cards; -1: not chosen yet — Wi-Fi when the computer has a Wi-Fi card */
+static int zakladki_zalogowane;
+static int brak_pokazany; /* siec_brak.c drew the content: no card, or one that does not answer */
+
+void siec_odbierz(const struct c1_komunikat *k)
+{
+    if (k->typ == C1_KOM_SIEC_STAN) {
+        s.znany = 1;
+        s.stan = k->a;
+        s.n = k->b;
+        s.od = k->c;
+        s.zegar = k->d;
+    } else if (k->obiekt < (uint32_t)C1_SIEC_LISTA_MAKS && k->typ == C1_KOM_SIEC_KARTA) {
+        memset(&karty[k->obiekt], 0, sizeof karty[0]); /* its details follow */
+        karty[k->obiekt].id = (uint32_t)k->a;
+        karty[k->obiekt].rodzaj = k->b;
+        karty[k->obiekt].flagi = k->c;
+    } else if (k->obiekt < (uint32_t)C1_SIEC_LISTA_MAKS && k->typ == C1_KOM_SIEC_SZCZEGOLY) {
+        karty[k->obiekt].szczegoly = 1;
+        karty[k->obiekt].predkosc = k->a;
+        karty[k->obiekt].dupleks = k->b;
+        c1_siec_mac_z_pol(k->c, k->d, karty[k->obiekt].mac);
+    } else if (k->obiekt < (uint32_t)C1_SIEC_LISTA_MAKS && k->typ == C1_KOM_SIEC_STEROWNIK) {
+        const int32_t p[5] = { k->a, k->b, k->c, k->d, k->e };
+        c1_siec_sterownik_z_pol(p, karty[k->obiekt].sterownik);
+    } else if (k->obiekt < (uint32_t)C1_SIEC_LISTA_MAKS) {
+        karty[k->obiekt].adres = (uint32_t)k->a;
+        karty[k->obiekt].prefiks = k->b;
+        karty[k->obiekt].router = (uint32_t)k->c;
+    }
+}
+
+static const char *nazwa_z_tabeli(uint32_t id, int usb)
+{
+#define X_NAZWA(u, v, d, nazwa) if (usb == (u) && id == ((uint32_t)(v) << 16 | (d))) return nazwa;
+    C1_KARTY_SIECIOWE(X_NAZWA)
+#undef X_NAZWA
+    return NULL;
+}
+
+/* The tile's name: from the table, or the kind and the identifier. */
+static void nazwa(int i, char *buf, size_t n)
+{
+    const char *t = nazwa_z_tabeli(karty[i].id, karty[i].flagi & C1_SIEC_KF_USB);
+    const int usb = (karty[i].flagi & C1_SIEC_KF_USB) != 0;
+    const char *rodzaj = usb && karty[i].rodzaj == C1_SIEC_WIFI  ? T("Karta Wi-Fi USB")
+                         : strcmp(karty[i].sterownik, "rndis_host") == 0 ? T("Telefon: internet przez USB") /* 0.32.3 */
+                         : usb                                   ? T("Przejściówka USB–Ethernet")
+                         : karty[i].rodzaj == C1_SIEC_PRZEWODOWA ? T("Karta przewodowa")
+                         : karty[i].rodzaj == C1_SIEC_WIFI       ? T("Karta Wi-Fi")
+                                                                 : T("Karta sieciowa");
+    if (t != NULL)
+        snprintf(buf, n, "%s", t);
+    else if (karty[i].id == 0 && karty[i].rodzaj == C1_SIEC_WIFI)
+        snprintf(buf, n, T("Karta Wi-Fi (wirtualna)"));
+    else
+        snprintf(buf, n, "%s %04x:%04x", rodzaj, karty[i].id >> 16, karty[i].id & 0xffff);
+}
+
+/* "14:32": the wall clock when the CLOCK_MONOTONIC second `mono` was (the clock may have been set since). */
+static void godzina(int mono, char *buf, size_t n)
+{
+    struct timespec t;
+    struct c1_data d;
+    clock_gettime(CLOCK_REALTIME, &t);
+    c1_czas_lokalny((int64_t)t.tv_sec - (int64_t)(c1_teraz() - mono), &d);
+    snprintf(buf, n, "%d:%02d", d.godzina, d.minuta);
+}
+
+/* The tile of card i: its line under the name, its pill and the colour of the pill's dot. */
+static void opis(int i, const struct c1_motyw *m, char *buf, size_t n, const char **pig, uint32_t *kropka)
+{
+    int f = karty[i].flagi, znana = nazwa_z_tabeli(karty[i].id, f & C1_SIEC_KF_USB) != NULL;
+    char g[16], id[24];
+    snprintf(id, sizeof id, "%04x:%04x", karty[i].id >> 16, karty[i].id & 0xffff);
+    *kropka = m->tekst3;
+    if (f & C1_SIEC_KF_RATUNEK) {
+        snprintf(buf, n, T("C1 uruchamia tę kartę, to może potrwać minutę"));
+        *pig = T("Uruchamiam…");
+        *kropka = m->akcent;
+    } else if ((f & C1_SIEC_KF_MILCZY) && (znana || (f & C1_SIEC_KF_STEROWNIK))) { /* #123 */
+        snprintf(buf, n, "%s", karty[i].rodzaj == C1_SIEC_WIFI ? T("Co pomaga: zakładka Wi-Fi")
+                                                               : T("Wyłącz komputer, odłącz zasilacz i włącz C1 jeszcze raz"));
+        *pig = T("Nie odpowiada");
+        *kropka = m->akcent;
+    } else if (f & C1_SIEC_KF_BEZ_ZGODY) { /* 0.31.0 */
+        snprintf(buf, n, "%s", T("Nowa karta z USB, której nie pozwolono działać (do wyłączenia komputera)"));
+        *pig = T("Bez zgody");
+    } else if (karty[i].rodzaj == C1_SIEC_PRZEWODOWA && (f & C1_SIEC_KF_STEROWNIK)) {
+        if ((f & C1_SIEC_KF_AKTYWNA) && s.stan == C1_SIEC_POLACZONO) {
+            godzina(s.od, g, sizeof g);
+            snprintf(buf, n, T("Kabel · połączono od %s%s"), g, s.zegar ? T(" · zegar z internetu") : "");
+            *pig = T("Połączono");
+            *kropka = SZALWIA;
+        } else if (f & C1_SIEC_KF_AKTYWNA) {
+            snprintf(buf, n, T("Kabel · czekam na adres od routera"));
+            *pig = T("Łączę…");
+            *kropka = m->akcent;
+        } else if (f & C1_SIEC_KF_KABEL) {
+            snprintf(buf, n, T("Kabel podłączony · C1 używa jednej karty naraz"));
+            *pig = T("Nieużywana");
+        } else {
+            snprintf(buf, n, T("Podłącz kabel sieciowy, a C1 połączy się sam"));
+            *pig = T("Brak kabla");
+        }
+    } else if (karty[i].rodzaj == C1_SIEC_PRZEWODOWA) {
+        snprintf(buf, n, "%s", T("Kabel · C1 jeszcze jej nie obsługuje"));
+        *pig = T("Brak sterownika");
+        *kropka = m->akcent;
+    } else if (karty[i].rodzaj == C1_SIEC_WIFI && (f & C1_SIEC_KF_AKTYWNA)) { /* 0.9.1: the card C1 uses */
+        int r = wifi_stan_radia();
+        snprintf(buf, n, "Wi-Fi · %s", r == C1_WIFI_WLACZONE    ? T("radio włączone")
+                                       : r == C1_WIFI_WYLACZONE ? T("radio wyłączone w zakładce Wi-Fi")
+                                       : r == C1_WIFI_ODPOCZYWA ? T("radio odpoczywa, bo działa kabel")
+                                                                : T("radio wyłączone przełącznikiem w komputerze"));
+        *pig = r == C1_WIFI_WLACZONE ? T("Włączone") : T("Wyłączone");
+        *kropka = r == C1_WIFI_WLACZONE ? m->akcent : m->tekst3;
+    } else if (karty[i].rodzaj == C1_SIEC_WIFI && (f & C1_SIEC_KF_STEROWNIK) && wifi_jest()) { /* 0.32.3: a card on USB is in */
+        snprintf(buf, n, "%s", T("Wi-Fi · C1 używa jednej karty Wi-Fi naraz"));
+        *pig = T("Nieużywana");
+    } else if (karty[i].rodzaj == C1_SIEC_WIFI) {
+        snprintf(buf, n, "%s", T("Wi-Fi · C1 jeszcze jej nie obsługuje")); /* an unknown card has its identifier in the name */
+        *pig = f & C1_SIEC_KF_STEROWNIK ? T("Nieobsługiwana") : T("Brak sterownika");
+    } else {
+        snprintf(buf, n, T("Karta sieciowa innego rodzaju (identyfikator %s)"), id);
+        *pig = T("Nieobsługiwana");
+    }
+}
+
+static void kafel(struct c1_obraz *o, const struct c1_motyw *m, int i, int32_t y, char *log, size_t nlog)
+{
+    int32_t w = apl.szer - TRESC_X - 24, pw, px;
+    char n[64], d[96];
+    const char *pig;
+    uint32_t kropka;
+    nazwa(i, n, sizeof n);
+    opis(i, m, d, sizeof d, &pig, &kropka);
+    pw = c1_tekst_szer(C1_CZ_MALA_MOCNA, pig) + 26;
+    px = TRESC_X + w - 14 - pw;
+    c1_zaokraglony(o, TRESC_X, (float)y, (float)w, KAFEL_H, 10, c1_kolor(m->pole, 255));
+    c1_obrys(o, TRESC_X, (float)y, (float)w, KAFEL_H, 10, 1.0f, c1_kolor(m->tekst, 22));
+    c1_ikona(o, karty[i].rodzaj == C1_SIEC_WIFI ? C1_IK_WIFI : C1_IK_SIEC, TRESC_X + 16, (float)y + 20, 24,
+             c1_kolor(m->tekst2, 255));
+    c1_tekst(o, C1_CZ_TEKST_MOCNA, TRESC_X + 54, y + 27, n, c1_kolor(m->tekst, 255), px - TRESC_X - 54 - 8);
+    c1_tekst(o, C1_CZ_MALA, TRESC_X + 54, y + 47, d, c1_kolor(m->tekst2, 255), px - TRESC_X - 54 - 8);
+    c1_zaokraglony(o, (float)px, (float)y + 20, (float)pw, 24, 12, c1_kolor(m->najechanie, 255));
+    c1_kolo(o, (float)px + 12, (float)y + 32, 4, c1_kolor(kropka, 255));
+    c1_tekst(o, C1_CZ_MALA_MOCNA, px + 20, y + 37, pig, c1_kolor(m->tekst, 255), 0);
+    snprintf(log + strlen(log), nlog - strlen(log), "%s%s: %s", log[0] ? "; " : "", n, pig);
+}
+
+/* The card the details are about: the one siec uses, else the first wired one with a driver; -1 none. */
+static int glowna(void)
+{
+    int i, pierwsza = -1;
+    for (i = 0; i < s.n && i < C1_SIEC_LISTA_MAKS; i++) {
+        if (!karty[i].szczegoly)
+            continue;
+        if (karty[i].flagi & C1_SIEC_KF_AKTYWNA)
+            return i;
+        if (pierwsza < 0)
+            pierwsza = i;
+    }
+    return pierwsza;
+}
+
+static void adres_tekst(uint32_t a, char *buf, size_t n)
+{
+    snprintf(buf, n, "%u.%u.%u.%u", a >> 24, (a >> 16) & 255, (a >> 8) & 255, a & 255);
+}
+
+/* Under the tiles: what the kernel says about the main card — its driver, the link, its MAC, the address. */
+static void szczegoly(struct c1_obraz *o, const struct c1_motyw *m, int i, int32_t y)
+{
+    char w[4][96], a[20], r[20];
+    const char *et[4] = { T("Sterownik"), T("Łącze"), T("Adres karty (MAC)"), T("Adres w sieci") };
+    const uint8_t *mac = karty[i].mac;
+    int j, n = 3;
+    c1_tekst(o, C1_CZ_MALA_MOCNA, TRESC_X, y, T("Szczegóły karty przewodowej"), c1_kolor(m->tekst, 255), 0);
+    snprintf(w[0], sizeof w[0], "%s%s", karty[i].sterownik[0] ? karty[i].sterownik : T("nieznany"),
+             karty[i].sterownik[0] ? T(" (z jądra Linux)") : "");
+    if (karty[i].predkosc > 0)
+        snprintf(w[1], sizeof w[1], "%d Mb/s%s", karty[i].predkosc,
+                 karty[i].dupleks == C1_SIEC_DUPLEKS_PELNY ? T(", pełny dupleks")
+                 : karty[i].dupleks == C1_SIEC_DUPLEKS_POL ? T(", półdupleks")
+                                                           : "");
+    else
+        snprintf(w[1], sizeof w[1], "%s", (karty[i].flagi & C1_SIEC_KF_KABEL) ? T("kabel podłączony") : T("bez kabla"));
+    snprintf(w[2], sizeof w[2], "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    if (karty[i].adres != 0) {
+        adres_tekst(karty[i].adres, a, sizeof a);
+        adres_tekst(karty[i].router, r, sizeof r);
+        snprintf(w[3], sizeof w[3], "%s / %d%s%s", a, karty[i].prefiks, karty[i].router ? T(" · router ") : "",
+                 karty[i].router ? r : "");
+        n = 4;
+    }
+    for (j = 0; j < n; j++) {
+        c1_tekst(o, C1_CZ_MALA, TRESC_X, y + 24 + j * SZCZ_WIERSZ, et[j], c1_kolor(m->tekst2, 255), 0);
+        c1_tekst(o, C1_CZ_MALA, TRESC_X + 140, y + 24 + j * SZCZ_WIERSZ, w[j], c1_kolor(m->tekst, 255),
+                 apl.szer - TRESC_X - 140 - 24);
+    }
+}
+
+void siec_zegar_tekst(char *buf, size_t n)
+{
+    char g[16];
+    if (s.zegar > 0) {
+        godzina(s.zegar, g, sizeof g);
+        snprintf(buf, n, T("Zegar ustawiony z internetu o %s."), g);
+    } else {
+        snprintf(buf, n, T("Zegar ustawia się sam z internetu, gdy komputer ma połączenie kablem."));
+    }
+}
+
+/* A Wi-Fi card of the computer C1 does not use (no driver, no vendor file): its index, or -1. */
+static int wifi_bez_obslugi(void)
+{
+    int i;
+    for (i = 0; s.znany && i < s.n && i < C1_SIEC_LISTA_MAKS; i++)
+        if (karty[i].rodzaj == C1_SIEC_WIFI && !(karty[i].flagi & C1_SIEC_KF_AKTYWNA))
+            return i;
+    return -1;
+}
+
+static int ktora_zakladka(void)
+{
+    return zakladka >= 0 ? zakladka : wifi_jest() || wifi_bez_obslugi() >= 0 ? 0 : 1;
+}
+
+void siec_pokazana(void)
+{
+    if (ktora_zakladka() == 0)
+        wifi_pokazane();
+}
+
+int siec_klik(int32_t x, int32_t y)
+{
+    int z = c1_segment_trafienie(TRESC_X, ZAKLADKI_Y, ZAKLADKI_W, ZAKLADKI_H, 2, x, y);
+    if (z >= 0) {
+        zakladka = z;
+        c1_log(TAG, "sieć: zakładka %s", z == 0 ? "Wi-Fi" : "Karty sieciowe");
+        if (z == 0)
+            wifi_pokazane();
+        c1_apl_odswiez(&apl);
+        return 1;
+    }
+    if (brak_pokazany)
+        return siec_brak_klik(x, y);
+    return ktora_zakladka() == 0 && wifi_klik(x, y);
+}
+
+/* The Karty sieciowe tab: the tiles and the details of the main card. */
+static void karty_rysuj(struct c1_obraz *o, const struct c1_motyw *m)
+{
+    char log[sizeof zalogowane] = "", buf[64];
+    int i, g = glowna(), kafle = g >= 0 ? KAFLE_MAKS - 1 : KAFLE_MAKS;
+    if (!s.znany) {
+        c1_tekst(o, C1_CZ_TEKST, TRESC_X, SIEC_Y + 16, T("Czekam na dane…"), c1_kolor(m->tekst2, 255), 0);
+        return;
+    }
+    if (s.n == 0) {
+        brak_pokazany = siec_brak_rysuj(o, m, NULL, 0, 0);
+        /* c1: napis do logu */
+        snprintf(log, sizeof log, "brak kart");
+    }
+    zmienne("Karty sieciowe", KAFEL_Y - 4, apl.wys - KAFEL_Y - 8); /* state, address and times come from the network */
+    for (i = 0; i < s.n && i < kafle; i++)
+        kafel(o, m, i, KAFEL_Y + i * (KAFEL_H + KAFEL_ODST), log, sizeof log);
+    if (s.n > kafle) {
+        snprintf(buf, sizeof buf, T("…i jeszcze %d"), s.n - kafle);
+        c1_tekst(o, C1_CZ_MALA, apl.szer - 24 - c1_tekst_szer(C1_CZ_MALA, buf), KAFEL_Y + kafle * (KAFEL_H + KAFEL_ODST) + 12,
+                 buf, c1_kolor(m->tekst3, 255), 0);
+    }
+    if (g >= 0) {
+        szczegoly(o, m, g, KAFEL_Y + (s.n < kafle ? s.n : kafle) * (KAFEL_H + KAFEL_ODST) + 12);
+        /* c1: napis do logu */
+        snprintf(log + strlen(log), sizeof log - strlen(log), "; szczegóły: %s%s", karty[g].sterownik,
+                 karty[g].predkosc > 0 ? ", łącze" : "");
+    }
+    /* c1: napis do logu */
+    if (s.zegar > 0)
+        snprintf(log + strlen(log), sizeof log - strlen(log), "; zegar z internetu");
+    if (strcmp(log, zalogowane) != 0) { /* the tests read the tiles from this line */
+        c1_log(TAG, "sieć: %s (kafelki od %d,%d co %d)", log, TRESC_X, KAFEL_Y, KAFEL_H + KAFEL_ODST);
+        snprintf(zalogowane, sizeof zalogowane, "%s", log);
+    }
+}
+
+void siec_rysuj(struct c1_obraz *o, const struct c1_motyw *m)
+{
+    static const char *const zakladki[] = { "Wi-Fi", TS("Karty sieciowe") };
+    int z = ktora_zakladka(), b = wifi_bez_obslugi();
+    char n[64];
+    naglowek(o, m, T("Sieć"));
+    c1_segment(o, m, TRESC_X, ZAKLADKI_Y, ZAKLADKI_W, ZAKLADKI_H, zakladki, 2, z, -1);
+    if (!zakladki_zalogowane++) /* the tests click the tabs by this line */
+        c1_log(TAG, "sieć: zakładki od %d,%d (szer. %d, wys. %d)", TRESC_X, ZAKLADKI_Y, ZAKLADKI_W, ZAKLADKI_H);
+    brak_pokazany = 0;
+    if (z == 0) {
+        if (b >= 0)
+            nazwa(b, n, sizeof n);
+        if (b >= 0 && !wifi_jest())
+            brak_pokazany = siec_brak_rysuj(o, m, n, karty[b].flagi, nazwa_z_tabeli(karty[b].id, 0) != NULL);
+        if (!brak_pokazany)
+            wifi_rysuj(o, m, b >= 0 ? n : NULL, b >= 0 && (karty[b].flagi & C1_SIEC_KF_BEZ_ZGODY) != 0);
+    } else {
+        karty_rysuj(o, m);
+    } /* 0.10.0 step 2: no more "Aplikacje nie mają jeszcze dostępu do internetu." — the browser has it */
+}

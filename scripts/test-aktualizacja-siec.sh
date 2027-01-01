@@ -1,0 +1,434 @@
+#!/bin/sh
+# Test aktualizacji przez sieć (0.10.5 krok 2, ADR 0046; powtarzalny): obraz testowy z dyskiem, na którym „jest
+# zainstalowany” C1 (C1-EFI z budowy — jej miejsce A udaje starszą wersję 0.0.1 — i pusta C1-DANE), z małym dyskiem
+# o numerze seryjnym „c1-test-aktualizacji” (test aktualizacji: strefa pobierania łączy się z serwerem testowym,
+# wersja deweloperska przyjmuje pliki bez podpisu; z kluczem w CI podpis sprawdzany zawsze) i kartą w sieci QEMU
+# (-netdev user: router 10.0.2.2 = ten komputer). Na „routerze” serwer HTTPS w Pythonie (certyfikat robiony tu, na
+# chwilę) podaje jak GitHub: latest/download/c1-ogloszenie.bin → przekierowanie → ogłoszenie tej budowy, i paczkę.
+#   1. po starcie pulpitu: program zapisujący czyta dysk (działa 0.0.1, nic nie czeka, poprzedniej nie ma)
+#   2. 30 s po sieci C1 sam sprawdza („Sprawdzaj sam” domyślnie włączone): strefa pobierania (bez okna), curl przez
+#      przekaźnik i łącznik (tylko adres serwera testowego), ogłoszenie przyjęte — jest nowsza wersja
+#   3. paczka do poczekalni (druga strefa pobierania), potem powiadomienie „Jest nowa wersja C1” (zrzut karty)
+#   4. „Zainstaluj” → program zapisujący: pliki startowe, system do miejsca B, c1_nowy → ponowne uruchomienie
+#   5. dysk po wszystkim: grubenv „spróbuj B”, w miejscu B manifest wersji tej budowy, znak poczekalni wyczyszczony
+#   6. NEGATYWNE: serwer podaje paczkę ze zmienionym bajtem — odrzucona, nic nie czeka, okienka nie ma, C1 żyje
+#   7. w logu C1 żadnego adresu (niezmiennik 8) — tylko kody i liczby
+#   8. (0.10.7 krok 5) na dysku działa już ta wersja: po sprawdzeniu „masz najnowszą wersję”; Ustawienia → Aktualizacje
+#      otwarte, zamknięte i otwarte jeszcze raz, potem „Sprawdź teraz” — okno Ustawień żyje cały czas (do 0.10.7 widok
+#      „Sprawdzono o …” kończył Ustawienia kodem 159: musl czytał strefę czasową z /etc/localtime, a klatka nie ma open);
+#      opis ekranu (dysk „c1-test-opis”) — test klika po nazwach
+# 0.13.0 (ADR 0056; D1: A, T1): C1 czyta c1-ogloszenie2.bin (format 2 z czasem podpisu), strefa dokleja stopkę z czasem
+#   z nagłówka Date serwera. Serwer testowy przesuwa swój Date: po podaniu paczki o 25 min naprzód — zwłoka wydania
+#   (20 min) mija bez czekania: C1 sprawdza jeszcze raz (w teście po 20 s), wydanie wciąż jest — dopiero wtedy powiadomienie
+#   „Jest nowa wersja C1” (nie wcześniej); w przebiegu 3 najpierw Date o 8 dni naprzód — „ogłoszenie za stare”
+#   (Ustawienia: „Nie mogę sprawdzić, czy masz najnowszą wersję”), potem bez przesunięcia „Sprawdź teraz” — najnowsza.
+# 0.14.6 (ADR 0074): przebieg 4 — znów działa 0.0.1, serwer nie przesuwa Date (zwłoka trwa); Ustawienia → Aktualizacje
+#   pokazują „zwłoka wydania” z przyciskiem „Zainstaluj teraz” (powiadomienia nie ma — NEGATYWNE); klik: program
+#   zapisujący zapisuje nową wersję do miejsca B bez reszty zwłoki, C1 uruchamia się ponownie.
+# 0.20.0 (ADR 0087): serwer udaje jedno repozytorium (/c1/) — jedno źródło wydań; C1 nie pyta o nic poza nim (NEGATYWNE).
+# 0.22.0 krok 5 (ADR 0090, D7): przebieg 5 — ta sama wersja na dysku, ekran 1920 × 1200, zrzuty wzorcowe widoku
+#   Aktualizacji z listą „Gałąź aktualizacji”, otwartej listy i okienka „Przełączyć na gałąź Beta?” (jasny, ciemny,
+#   150 % — tylko na gałęzi Głównej); anulowanie pytania (NEGATYWNE), przełączenie na Betę → odrzucenie ogłoszenia
+#   Głównej spod c1-galaz-beta (NEGATYWNE), przyjęcie ogłoszenia Bety, powrót listą na Główną (bez pytania).
+# Bez KVM (emulacja QEMU, kontener) — ten sam pełny scenariusz (2026-11-18: ok. 8 min, paczka 130 MB też).
+# Dowody: build/testy/akt-*.log, akt-*.png.
+. "$(dirname "$0")/wspolne.sh"
+serwer_8443 # the test server's port, one test at a time (wspolne.sh; 0.14.0 step 1b: test-sklep has one too)
+TESTY=$C1_BUDOWA/testy
+CZAS=${C1_TEST_CZAS:-1800}
+mkdir -p "$TESTY"; rm -f "$TESTY"/akt-*
+CMDLINE="$(cat "$C1_REPO/jadro/cmdline")"
+ESP=$C1_BUDOWA/usb/esp.img
+PACZKA=$C1_WYNIK/c1-$C1_WERSJA.c1a
+OGL_GLOWNA=$C1_WYNIK/c1-ogloszenie2-glowna-test.bin # 0.22.0 step 5: signed announcements of both branches (zbuduj-usb.sh)
+OGL_BETA=$C1_WYNIK/c1-ogloszenie2-beta-test.bin
+for f in "$ESP" "$PACZKA" "$OGL_GLOWNA" "$OGL_BETA" "$C1_WYNIK/rdzen-test.squashfs"; do [ -f "$f" ] || blad "brak $f — najpierw scripts/zbuduj.sh"; done
+command -v openssl >/dev/null || blad "brak openssl (certyfikat serwera testowego)"
+EMULACJA=--emulacja
+if [ -w /dev/kvm ] && grep -qsE '^(1|Y)$' /sys/module/kvm_intel/parameters/nested /sys/module/kvm_amd/parameters/nested; then
+    EMULACJA=
+fi
+
+# The disk: GPT as the Instalator writes it (src/instalator/gpt.c): C1-EFI 3 GiB at 1 MiB (since 0.10.9 step 4b), C1-DANE
+# after it (sparse: only what is written takes room)
+DYSK=$TESTY/akt-dysk.img
+rm -f "$DYSK"; truncate -s 3700M "$DYSK"
+sfdisk -q "$DYSK" >/dev/null <<TAB || blad "sfdisk"
+label: gpt
+start=2048, size=6291456, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="C1-EFI"
+start=6293504, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="C1-DANE"
+TAB
+dd if="$ESP" of="$DYSK" bs=1M seek=1 conv=notrunc,sparse status=none
+ZNAK=$TESTY/akt-znak.img
+dd if=/dev/zero of="$ZNAK" bs=1M count=1 status=none
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=c1-test -days 2 \
+    -keyout "$TESTY/akt-klucz.pem" -out "$TESTY/akt-cert.pem" 2>/dev/null || blad "certyfikat testowy"
+
+cat > "$C1_BUDOWA/aktualizacja.py" <<'PY'
+import http.server, os, re, ssl, struct, subprocess, sys, threading
+sys.path.insert(0, os.environ["C1_TESTY_PY"])
+from c1qemu import Maszyna
+repo, out, limit, cmdline, dysk, znak, paczka, ogl_glowna, ogl_beta, wersja, galaz = sys.argv[1:12]
+limit = float(limit)
+emulacja = sys.argv[12:]
+MIB = 1 << 20
+
+def czytaj(f, od, n):
+    with open(f, "rb") as p:
+        p.seek(od)
+        return p.read(n)
+
+def uklad():  # the C1-EFI partition's layout block (c1_uklad.h): FAT bytes, grubenv, slot bytes, slot A, slot B
+    b = czytaj(dysk, MIB + 1024, 512)
+    return [struct.unpack_from("<Q", b, o)[0] for o in (8, 16, 24, 32, 40)]
+
+FAT, GENV, SLOT, SLOT_A, SLOT_B = uklad()
+MAN = SLOT - MIB  # the slot manifest: in the slot's last MiB (c1_slot_man_off)
+POCZ = (FAT + MIB - 1) // MIB * MIB  # the waiting room: right after the FAT (c1_pocz_od)
+GENV_PRZED = czytaj(dysk, MIB + GENV, 1024)  # for the negative run: the disk as before the update
+MANIFEST_A = czytaj(dysk, MIB + SLOT_A + MAN, 48)  # for the last run: slot A runs this build's version
+# the running slot A says 0.0.1 (c1_manifest.h: version at 8, its text at 24) — the build's version is newer
+with open(dysk, "r+b") as p:
+    p.seek(MIB + SLOT_A + MAN + 8); p.write(struct.pack("<I", 1))
+    p.seek(MIB + SLOT_A + MAN + 24); p.write(b"0.0.1".ljust(24, b"\0"))
+
+dane = {"zla": False, "zapytania": [], "przesun": 0, "koniec_zwloki": True, "beta_zla_galaz": False}
+class Serwer(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+    def date_time_string(self, timestamp=None):  # 0.13.0: the header Date — the time C1 counts by, moved by the test
+        import email.utils, time
+        return email.utils.formatdate(time.time() + dane["przesun"], usegmt=True)
+    def do_GET(self):
+        # 0.20.0 (ADR 0087): one pretend repository, as C1's one source of releases (c1_wydania.h)
+        sciezka = self.path[len("/c1"):] if self.path.startswith("/c1/") else "/poza-repozytorium" + self.path
+        dane["zapytania"].append(sciezka)
+        if sciezka == "/latest/download/c1-ogloszenie2.bin":  # as GitHub: to the newest release
+            self.send_response(302)
+            self.send_header("Location", f"/c1/download/c1-v{wersja}/c1-ogloszenie2.bin")
+            self.end_headers()
+            return
+        pliki = {
+            f"/download/c1-v{wersja}/c1-ogloszenie2.bin": ogl_glowna,
+            "/download/c1-galaz-beta/c1-ogloszenie2.bin": ogl_glowna if dane["beta_zla_galaz"] else ogl_beta,
+            f"/download/c1-v{wersja}/c1-{wersja}.c1a": paczka,
+        }
+        if sciezka not in pliki:
+            self.send_response(404); self.end_headers(); return
+        b = open(pliki[sciezka], "rb").read()
+        if dane["zla"] and sciezka.endswith(".c1a"):
+            b = bytearray(b); b[8192 + 4096] ^= 0x40; b = bytes(b)  # a byte of the system: the signed digest fails
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+        if sciezka.endswith(".c1a") and dane["przesun"] == 0 and dane["koniec_zwloki"]:
+            dane["przesun"] = 25 * 60  # 0.13.0 (D1: A): from now on the server is 25 minutes later — the waiting is over
+
+serwer = http.server.ThreadingHTTPServer(("127.0.0.1", 8443), Serwer)
+kontekst = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+kontekst.load_cert_chain(f"{out}/akt-cert.pem", f"{out}/akt-klucz.pem")
+serwer.socket = kontekst.wrap_socket(serwer.socket, server_side=True)
+threading.Thread(target=serwer.serve_forever, daemon=True).start()
+
+SIEC = "-netdev user,id=n0 -device e1000e,netdev=n0"
+DYSKI = (f"-drive if=none,id=znak,file={znak},format=raw,readonly=on -device virtio-blk-pci,drive=znak,"
+         f"serial=c1-test-aktualizacji,addr=0x1e -drive if=none,id=dysk,file={dysk},format=raw -device ide-hd,drive=dysk,bus=ide.0")
+DUZY_EKRAN = " -global VGA.xres=1920 -global VGA.yres=1200 -global VGA.vgamem_mb=64"
+
+def uruchom(nazwa, opis=False, ekran_duzy=False):
+    log, mon = f"{out}/akt-{nazwa}.log", f"{out}/akt-{nazwa}.sock"
+    for f in (log, mon):
+        if os.path.exists(f):
+            os.remove(f)
+    extra = (OPIS if opis else "") + (DUZY_EKRAN if ekran_duzy else "")
+    subprocess.Popen([f"{repo}/scripts/uruchom-qemu.sh", "--obraz", f"{repo}/build/wynik/rdzen-test.squashfs",
+                      "--cmdline", cmdline, "--log", log, "--monitor", mon, "--czas", str(int(limit) // 2),
+                      "--pamiec", "2048", "--qemu", SIEC + " " + DYSKI + extra] + emulacja)
+    return Maszyna(log, mon, out, limit // 2, f"akt-{nazwa}")
+
+# 0.10.7 step 5: the screen's description too (the test program's scenario; the disk of the test of updates stays)
+OPIS = (f" -drive if=none,id=opis,file={znak},format=raw,readonly=on -device virtio-blk-pci,drive=opis,"
+        "serial=c1-test-opis,addr=0x1d")
+
+STAN = r"C1-INSTALATOR: aktualizacja przez sieć: działa (\S+), czeka (\S+), do pobrania (\S+)"
+q = uruchom("1")
+czekaj, sprawdz = q.czekaj, q.sprawdz
+sprawdz("obraz testowy w trybie testu aktualizacji (dysk „c1-test-aktualizacji”)",
+        czekaj(r"C1-NADZORCA: aktualizacja: test aktualizacji", czas=600))
+s = czekaj(STAN, czas=300)
+sprawdz("po starcie: program zapisujący czyta dysk — działa 0.0.1, nic nie czeka", s and s.group(1) == "0.0.1" and
+        s.group(2) == "0.0.0", s.group(0) if s else "brak")
+sprawdz("C1 sam sprawdza po połączeniu z siecią (strefa pobierania, curl, łącznik)",
+        czekaj(r"C1-NADZORCA: aktualizacja: sprawdzam", czas=300))
+o = czekaj(r"C1-INSTALATOR: ogłoszenie wydania: \d+ B, podpis i format poprawne", czas=900)
+sprawdz("ogłoszenie z serwera testowego przyjęte (przekierowanie jak na GitHubie)", o)
+s = czekaj(STAN, od=1, czas=60)
+sprawdz(f"jest nowsza wersja do pobrania: {wersja}", s and s.group(3) == wersja, s.group(0) if s else "brak")
+sprawdz("strefa pobierania nie ma okna (ekran jej nie zna)", "strefa bez okna" in q.tekst() or
+        "bez kanału do ekranu" in q.tekst())
+p = czekaj(r"C1-INSTALATOR: gotowe: (\S+) czeka w poczekalni", czas=1200)
+sprawdz("paczka pobrana do poczekalni (skrót i podpisy sprawdzone)", p and p.group(1) == wersja, p.group(0) if p else "brak")
+sprawdz("0.13.0 (D1: A): nowa wersja czeka 20 minut (zwłoka wydania) — C1 sprawdzi wydanie jeszcze raz",
+        czekaj(r"C1-INSTALATOR: aktualizacja przez sieć: .* \(zwłoka wydania\)", czas=120) and
+        czekaj(r"C1-NADZORCA: aktualizacja: nowa wersja czeka — sprawdzę wydanie jeszcze raz", czas=60))
+pt = czekaj(r"C1-INSTALATOR: (\S+): wydanie wciąż jest najnowsze (\d+) min po pierwszym zobaczeniu — gotowe do instalacji",
+            czas=900)
+# the minutes come from the server's Date (25 min ahead after the package) through the zone's footer: the footer works
+sprawdz("koniec zwłoki: C1 sprawdza jeszcze raz, wydanie wciąż jest (czas ze stopki strefy: serwer 25 min później)",
+        pt and pt.group(1) == wersja and int(pt.group(2)) >= 20 and
+        "koniec zwłoki wydania — sprawdzam" in q.tekst(), pt.group(0) if pt else "brak")
+# 0.31.0 (RYZYKA R69): the clock against the HTTPS server's: the first announcement agrees, the one after the waiting is
+# 25 minutes later — C1 takes the server's time
+sprawdz("zegar C1 zgodny z czasem serwera HTTPS przy pierwszym ogłoszeniu",
+        czekaj(r"C1-NADZORCA: zegar zgodny z czasem serwera HTTPS", czas=10))
+sprawdz("serwer HTTPS 25 minut dalej: C1 bierze jego czas",
+        czekaj(r"C1-NADZORCA: zegar nie zgadza się z czasem serwera HTTPS \(\+1[45]\d\d s\) — biorę czas serwera HTTPS", czas=10))
+b = q.karta_nowej_wersji()
+sprawdz("powiadomienie „Jest nowa wersja C1”: pigułka, pod kursorem karta — dopiero po zwłoce (NEGATYWNE: nie wcześniej)",
+        b and pt and q.tekst().find("powiadomienie (nowa wersja)") > q.tekst().find("wydanie wciąż jest najnowsze"))
+if b:
+    q.zrzut("2-karta")
+    q.klik(*b[0])
+sprawdz("„Zainstaluj”: program zapisujący zapisuje nową wersję do miejsca B",
+        czekaj(r"C1-INSTALATOR: gotowe: \S+ w miejscu b — wystartuje na próbę", czas=600))
+sprawdz("po zapisie C1 uruchamia się ponownie", czekaj(r"C1-NADZORCA: aktualizacja: nowa wersja zapisana — uruchamiam ponownie",
+                                                       czas=60))
+t = q.tekst()
+sprawdz("w logu C1 żadnego adresu (niezmiennik 8)", "10.0.2.2" not in t and "github" not in t.lower())
+q.czysty_log()
+q.czekaj(r"C1-INIT: (wyłączam|uruchamiam ponownie)", czas=120)
+# the disk after it all
+env = czytaj(dysk, MIB + GENV, 1024).decode("ascii", "replace")
+man_b = czytaj(dysk, MIB + SLOT_B + MAN, 48)
+znak_p = czytaj(dysk, MIB + POCZ, 4)
+sprawdz("dysk: grubenv „spróbuj miejsca B raz”", "c1_nowy=b" in env, env.split("\n")[1:5])
+sprawdz(f"dysk: w miejscu B manifest wersji {wersja}", man_b[:4] == b"K1M1" and man_b[24:24 + len(wersja)] == wersja.encode(),
+        man_b[24:40])
+sprawdz("dysk: znak poczekalni wyczyszczony (nic już nie czeka)", znak_p != b"K1W1")
+sprawdz("serwer: pytano tylko o ogłoszenie i paczkę", all(z.startswith(("/latest/download/", "/download/")) for z in dane["zapytania"]),
+        dane["zapytania"])
+# 0.20.0 (ADR 0087): one source of releases — nothing asked outside it (the old repository is gone from C1)
+sprawdz("NEGATYWNY: jedno źródło wydań — żadnego pytania poza nim", dane["zapytania"] and
+        not any(z.startswith("/poza-repozytorium") for z in dane["zapytania"]), dane["zapytania"])
+
+# NEGATIVE: a changed byte in the package — refused, nothing waits, no window
+with open(dysk, "r+b") as p:  # back to "0.0.1 runs, nothing tried"
+    p.seek(MIB + GENV); p.write(GENV_PRZED)
+    p.seek(MIB + SLOT_B + MAN); p.write(b"\0" * 1024)
+dane["zla"] = True
+q2 = uruchom("2")
+q2.sprawdz("NEGATYWNE: paczka ze zmienionym bajtem odrzucona", q2.czekaj(
+    r"C1-INSTALATOR: pobieranie: skrót paczki albo systemu niezgodny z podpisanym — odrzucona", czas=1800))
+q2.sprawdz("NEGATYWNE: nic nie czeka, powiadomienia nie ma", q2.cisza(r"powiadomienie \(nowa wersja\)", 30) and
+           "czeka w poczekalni" not in q2.tekst())
+q2.czysty_log()
+q.wyniki += q2.wyniki
+q2.monitor("quit")
+
+# 0.10.7 step 5: the disk runs this build's version — "masz najnowszą wersję"; Ustawienia → Aktualizacje twice and
+# "Sprawdź teraz" (before 0.10.7 the view "Sprawdzono o …" ended Ustawienia: localtime_r opened /etc/localtime, code 159)
+with open(dysk, "r+b") as p:
+    p.seek(MIB + SLOT_A + MAN); p.write(MANIFEST_A)
+dane["zla"] = False
+dane["przesun"] = 8 * 86400  # 0.13.0 (T1): the server 8 days later — the announcement signed at the build is too old
+q3 = uruchom("3", opis=True)
+NAJNOWSZA = r"C1-USTAWIENIA: aktualizacje: sieć — najnowsza"
+STARE = r"C1-USTAWIENIA: aktualizacje: sieć — ogłoszenie za stare"
+KONIEC_UST = r"C1-NADZORCA: ustawienia zakończ"
+
+def ustawienia_aktualizacje(raz, wzor=NAJNOWSZA, opis="„masz najnowszą wersję”"):
+    n = q3.ile(wzor)
+    q3.klik_w("Pasek", "Start", czas=60)
+    q3.klik_w("Menu Start", "Ustawienia")
+    for _ in range(3):  # the list may still change under the click (Bateria goes when nadzorca says there is none)
+        q3.klik_w("Ustawienia", "Aktualizacje", "zakladka", czas=60)
+        if q3.czekaj_na(lambda: (q3.element("Ustawienia", "Aktualizacje", "zakladka") or {"stan": 0})["stan"] & 1, 10):
+            break
+    q3.sprawdz(f"Ustawienia → Aktualizacje ({raz}): {opis}", q3.czekaj(wzor, od=n, czas=60))
+    q3.sprawdz(f"…i okno Ustawień żyje ({raz})", q3.cisza(KONIEC_UST, 10) and q3.element("Ustawienia") is not None,
+               "\n".join(l for l in q3.tekst().splitlines() if "ustawienia zakończ" in l)[-300:])
+
+q3.sprawdz("0.13.0 (T1), NEGATYWNE: serwer 8 dni później — ogłoszenie za stare, nic do pobrania", q3.czekaj(
+    r"C1-INSTALATOR: zegar C1 różni się od czasu serwera HTTPS o \d+ min — terminy liczę według serwera", czas=1200) and
+    q3.czekaj(r"C1-INSTALATOR: ogłoszenie wydania: podpisane \d+ dni temu — za stare \(termin 7 dni\)", czas=120) and
+    q3.czekaj(r"C1-INSTALATOR: aktualizacja przez sieć: działa \S+, czeka \S+, do pobrania 0\.0\.0", od=1, czas=120))
+ustawienia_aktualizacje("pierwsze otwarcie", STARE, "„Nie mogę sprawdzić, czy masz najnowszą wersję”")
+q3.zrzut("3-za-stare")
+dane["przesun"] = 0
+n, ns = q3.ile(NAJNOWSZA), q3.ile(r"C1-NADZORCA: aktualizacja: sprawdzam")
+q3.klik_w("Ustawienia", "Sprawdź teraz", "przycisk")
+q3.sprawdz("serwer znów na czas, „Sprawdź teraz”: ta sama wersja na dysku — nic do pobrania, „masz najnowszą wersję”",
+           q3.czekaj(r"C1-NADZORCA: aktualizacja: sprawdzam", od=ns, czas=60) and q3.czekaj(
+               r"C1-INSTALATOR: ogłoszenie wydania: \d+ B, podpis i format poprawne", czas=900) and
+           q3.czekaj(NAJNOWSZA, od=n, czas=900))
+q3.klik_w("Ustawienia", "Zamknij", "przycisk")
+q3.sprawdz("Ustawienia zamknięte przyciskiem", q3.czekaj(KONIEC_UST + r"\S* pracę, kod 0", czas=30))
+ustawienia_aktualizacje("drugie otwarcie")
+n, ns = q3.ile(NAJNOWSZA), q3.ile(r"C1-NADZORCA: aktualizacja: sprawdzam")
+q3.klik_w("Ustawienia", "Sprawdź teraz", "przycisk")
+q3.sprawdz("„Sprawdź teraz”: C1 sprawdza jeszcze raz", q3.czekaj(r"C1-NADZORCA: aktualizacja: sprawdzam", od=ns, czas=60))
+q3.sprawdz("…potem znów „masz najnowszą wersję”, okno Ustawień żyje", q3.czekaj(NAJNOWSZA, od=n, czas=900) and
+           q3.cisza(KONIEC_UST, 10) and q3.element("Ustawienia") is not None)
+q3.zrzut("3-najnowsza")
+q3.czysty_log()
+q.wyniki += q3.wyniki
+q3.monitor("quit")
+
+# 0.14.6 (ADR 0074): "Zainstaluj teraz" — the user's choice in Ustawienia installs a version still in its waiting
+with open(dysk, "r+b") as p:  # 0.0.1 runs again, nothing tried, nothing waits
+    p.seek(MIB + SLOT_A + MAN + 8); p.write(struct.pack("<I", 1))
+    p.seek(MIB + SLOT_A + MAN + 24); p.write(b"0.0.1".ljust(24, b"\0"))
+    p.seek(MIB + GENV); p.write(GENV_PRZED)
+    p.seek(MIB + SLOT_B + MAN); p.write(b"\0" * 1024)
+dane["przesun"], dane["koniec_zwloki"] = 0, False  # the server's time stays: the waiting does not end by itself
+q4 = uruchom("4", opis=True)
+q4.sprawdz("przebieg 4: paczka pobrana, nowa wersja w zwłoce wydania",
+           q4.czekaj(r"C1-INSTALATOR: gotowe: \S+ czeka w poczekalni", czas=1800) and
+           q4.czekaj(r"C1-INSTALATOR: aktualizacja przez sieć: .* \(zwłoka wydania\)", czas=120))
+q4.klik_w("Pasek", "Start", czas=60)
+q4.klik_w("Menu Start", "Ustawienia")
+for _ in range(3):
+    q4.klik_w("Ustawienia", "Aktualizacje", "zakladka", czas=60)
+    if q4.czekaj_na(lambda: (q4.element("Ustawienia", "Aktualizacje", "zakladka") or {"stan": 0})["stan"] & 1, 10):
+        break
+q4.sprawdz("Ustawienia → Aktualizacje: „zwłoka wydania” z przyciskiem „Zainstaluj teraz”",
+           q4.czekaj(r"C1-USTAWIENIA: aktualizacje: sieć — zwłoka wydania .*przycisk \d+,\d+", czas=60) and
+           q4.czekaj_na_element("Ustawienia", "Zainstaluj teraz", "przycisk", czas=30) is not None)
+q4.zrzut("4-zainstaluj-teraz")
+q4.sprawdz("NEGATYWNE: C1 sam nie proponuje wersji w zwłoce (powiadomienia nie ma)",
+           "powiadomienie (nowa wersja)" not in q4.tekst())
+# In the test the release is checked again at once (POTWIERDZ_TEST), so the view flips between "sprawdzam" (no button)
+# and "zwłoka wydania"; a click in the "sprawdzam" moment hits nothing (CI, PR Clan-OS#314) — click again until nadzorca has it.
+for _ in range(5):
+    if q4.czekaj_na_element("Ustawienia", "Zainstaluj teraz", "przycisk", czas=30) is None:
+        continue
+    q4.klik_w("Ustawienia", "Zainstaluj teraz", "przycisk")
+    if q4.czekaj(r"C1-NADZORCA: aktualizacja: „Zainstaluj teraz” — bez reszty zwłoki wydania", czas=15):
+        break
+q4.sprawdz("„Zainstaluj teraz”: nadzorca i program zapisujący — bez reszty zwłoki, wersja w miejscu B",
+           q4.czekaj(r"C1-NADZORCA: aktualizacja: „Zainstaluj teraz” — bez reszty zwłoki wydania", czas=60) and
+           q4.czekaj(r"C1-INSTALATOR: zainstaluj: „Zainstaluj teraz” — bez reszty zwłoki wydania", czas=120) and
+           q4.czekaj(r"C1-INSTALATOR: gotowe: \S+ w miejscu b — wystartuje na próbę", czas=600) and
+           q4.czekaj(r"C1-NADZORCA: aktualizacja: nowa wersja zapisana — uruchamiam ponownie", czas=60))
+q4.czysty_log()
+q4.czekaj(r"C1-INIT: (wyłączam|uruchamiam ponownie)", czas=120)
+env = czytaj(dysk, MIB + GENV, 1024).decode("ascii", "replace")
+q4.sprawdz("dysk po „Zainstaluj teraz”: grubenv „spróbuj miejsca B raz”", "c1_nowy=b" in env, env.split("\n")[1:5])
+q.wyniki += q4.wyniki
+q4.monitor("quit")
+
+# 0.22.0 step 5 (ADR 0090, D7): the branch dropdown "Gałąź aktualizacji", the Beta modal, golden screenshots (light,
+# dark, 150 %) on a disk running this build's version, and switching branches both ways (negative: wrong-branch
+# announcement refused under c1-galaz-beta). Fresh C1-DANE (zeros at its start) so theme, scale and branch start clean.
+with open(dysk, "r+b") as p:
+    p.seek(MIB + SLOT_A + MAN); p.write(MANIFEST_A)
+    p.seek(MIB + GENV); p.write(GENV_PRZED)
+    p.seek(MIB + SLOT_B + MAN); p.write(b"\0" * 1024)
+    p.seek(MIB + POCZ); p.write(b"\0" * 4096)
+    p.seek(6293504 * 512); p.write(b"\0" * 65536)
+dane["zla"], dane["przesun"], dane["koniec_zwloki"], dane["beta_zla_galaz"] = False, 0, True, False
+q5 = uruchom("5", opis=True, ekran_duzy=True)
+OK_OGL = r"C1-INSTALATOR: ogłoszenie wydania: \d+ B, podpis i format poprawne"
+ZLA_GALAZ = r"C1-INSTALATOR: ogłoszenie wydania: \d+ B, ODRZUCONE \(podpis, format albo gałąź\)"
+q5.sprawdz("przebieg 5: sprawdzenie początkowe (ta sama wersja na dysku)", q5.czekaj(OK_OGL, czas=1200))
+
+def otworz_akt5():
+    if q5.element("Ustawienia") is None:
+        q5.klik_w("Pasek", "Start", czas=60)
+        q5.klik_w("Menu Start", "Ustawienia")
+    for _ in range(3):
+        q5.klik_w("Ustawienia", "Aktualizacje", "zakladka", czas=60)
+        if q5.czekaj_na(lambda: (q5.element("Ustawienia", "Aktualizacje", "zakladka") or {"stan": 0})["stan"] & 1, 10):
+            break
+    return q5.czekaj(NAJNOWSZA, czas=60) and q5.czekaj_na_element("Ustawienia", "Gałąź aktualizacji", "pole", czas=60)
+
+def wzorce_galaz5(w):
+    q5.wzorzec(f"ustawienia-aktualizacje-dysk-{w}", "Ustawienia")
+    q5.klik_w("Ustawienia", "Gałąź aktualizacji", "pole")
+    if q5.sprawdz(f"lista „Gałąź aktualizacji” otwarta ({w})",
+                  q5.czekaj_na_element("Ustawienia", "Beta", "wiersz", czas=30) is not None):
+        q5.wzorzec(f"ustawienia-aktualizacje-lista-{w}", "Ustawienia")
+        q5.klik_w("Ustawienia", "Beta", "wiersz")
+        if q5.sprawdz(f"okienko „Przełączyć na gałąź Beta?” ({w})",
+                      q5.czekaj_na_element("Ustawienia", "Przełącz na Betę", "przycisk", czas=30) is not None):
+            q5.wzorzec(f"ustawienia-aktualizacje-beta-pytanie-{w}", "Ustawienia")
+
+if galaz == "glowna":
+    q5.sprawdz("Ustawienia → Aktualizacje z listą „Gałąź aktualizacji” (jasny)", otworz_akt5())
+    wzorce_galaz5("jasny")
+    q5.klik_w("Ustawienia", "Anuluj", "przycisk")
+    q5.sprawdz("NEGATYWNE: „Anuluj” zamyka pytanie, gałąź zostaje Główna",
+               q5.czekaj_na(lambda: q5.element("Ustawienia", "Przełącz na Betę") is None, 30) and
+               q5.czekaj(r"C1-USTAWIENIA: aktualizacje: przełączenie na gałąź Beta anulowane", czas=10) and
+               q5.ile(r"C1-NADZORCA: aktualizacja: C1 słucha teraz gałęzi Beta") == 0)
+    q5.klik_w("Ustawienia", "Wygląd", "zakladka")
+    q5.klik_w("Ustawienia", "Ciemny", "zakladka")
+    q5.sprawdz("ciemny motyw dla wzorców Aktualizacji", q5.czekaj(r"C1-EKRAN: ustawienie 1=1", czas=60))
+    q5.sprawdz("Ustawienia → Aktualizacje (ciemny)", otworz_akt5())
+    wzorce_galaz5("ciemny")
+    q5.klik_w("Ustawienia", "Anuluj", "przycisk")
+    q5.czekaj_na(lambda: q5.element("Ustawienia", "Przełącz na Betę") is None, 30)
+    q5.klik_w("Ustawienia", "Wygląd", "zakladka")
+    n_j = q5.ile(r"C1-EKRAN: ustawienie 1=0")
+    q5.klik_w("Ustawienia", "Jasny", "zakladka")
+    q5.czekaj(r"C1-EKRAN: ustawienie 1=0", od=n_j, czas=60)
+    q5.klik_w("Ustawienia", "Ekran", "zakladka")
+    q5.czekaj_na_element("Ustawienia", "Skala", "pole", czas=30)
+    n_p = q5.ile(r"C1-GUI: pulpit gotowy")
+    q5.sprawdz("skala 150 % dla wzorców Aktualizacji",
+               q5.wybierz_z_listy("Ustawienia", "Skala", "150 %") and
+               q5.czekaj(r"C1-EKRAN: skala interfejsu: 150 %\n", czas=60) and
+               q5.czekaj(r"C1-GUI: pulpit gotowy", od=n_p, czas=60) and
+               q5.czekaj_na(lambda: (q5.element("Ustawienia") or {}).get("w", 0) == 720 * 150 // 100, czas=60))
+    q5.sprawdz("Ustawienia → Aktualizacje (150 %, jasny)", otworz_akt5())
+    wzorce_galaz5("150-jasny")
+else:
+    q5.sprawdz("D2: budowa Beta startuje na gałęzi Beta",
+               otworz_akt5() and q5.czekaj(NAJNOWSZA + r" .*gałąź Beta", czas=30))
+    n_ok = q5.ile(OK_OGL)
+    q5.wybierz_z_listy("Ustawienia", "Gałąź aktualizacji", "Główna")
+    q5.sprawdz("przejście na Główną (bez pytania) na budowie Beta: zdanie D3, ogłoszenie Głównej przyjęte",
+               q5.czekaj(r"C1-NADZORCA: aktualizacja: C1 słucha teraz gałęzi Głównej", czas=60) and
+               q5.czekaj(OK_OGL, od=n_ok, czas=900) and
+               q5.czekaj(NAJNOWSZA + r" .*gałąź Główna", czas=60))
+    q5.zrzut("5-d3")
+    q5.klik_w("Ustawienia", "Gałąź aktualizacji", "pole")
+    q5.klik_w("Ustawienia", "Beta", "wiersz")
+    q5.czekaj_na_element("Ustawienia", "Przełącz na Betę", "przycisk", czas=30)
+
+dane["beta_zla_galaz"] = True
+q5.klik_w("Ustawienia", "Przełącz na Betę", "przycisk")
+q5.sprawdz("NEGATYWNE: po przełączeniu na Betę ogłoszenie Głównej spod c1-galaz-beta odrzucone",
+           q5.czekaj(r"C1-NADZORCA: aktualizacja: C1 słucha teraz gałęzi Beta", czas=60) and
+           q5.czekaj(ZLA_GALAZ, czas=900) and
+           q5.czekaj(r"C1-USTAWIENIA: aktualizacje: sieć — odrzucona .*gałąź Beta", czas=60))
+dane["beta_zla_galaz"] = False
+n_ok, n_nb = q5.ile(OK_OGL), q5.ile(NAJNOWSZA + r" .*gałąź Beta")
+q5.klik_w("Ustawienia", "Sprawdź teraz", "przycisk")
+q5.sprawdz("gałąź Beta: ogłoszenie Bety spod c1-galaz-beta przyjęte, Ustawienia pokazują gałąź Beta",
+           q5.czekaj(OK_OGL, od=n_ok, czas=900) and
+           q5.czekaj(NAJNOWSZA + r" .*gałąź Beta", od=n_nb, czas=60) and
+           "/download/c1-galaz-beta/c1-ogloszenie2.bin" in dane["zapytania"])
+n_ok, n_ng = q5.ile(OK_OGL), q5.ile(NAJNOWSZA + r" .*gałąź Główna")
+n_gl = q5.ile(r"C1-NADZORCA: aktualizacja: C1 słucha teraz gałęzi Głównej")
+q5.wybierz_z_listy("Ustawienia", "Gałąź aktualizacji", "Główna")
+q5.sprawdz("powrót listą na Główną (bez pytania): C1 słucha Głównej, ogłoszenie Głównej przyjęte",
+           q5.element("Ustawienia", "Przełącz na Betę") is None and
+           q5.czekaj(r"C1-NADZORCA: aktualizacja: C1 słucha teraz gałęzi Głównej", od=n_gl, czas=60) and
+           q5.czekaj(OK_OGL, od=n_ok, czas=900) and
+           q5.czekaj(NAJNOWSZA + r" .*gałąź Główna", od=n_ng, czas=60))
+t5 = q5.tekst()
+q5.sprawdz("przebieg 5: w logu C1 żadnego adresu (niezmiennik 8)", "10.0.2.2" not in t5 and "github" not in t5.lower())
+q5.czysty_log()
+q.wyniki += q5.wyniki
+q5.monitor("quit")
+q.koniec(wylacz=False)
+PY
+
+C1_TESTY_PY="$C1_REPO/testy/qemu" python3 -I "$C1_BUDOWA/aktualizacja.py" "$C1_REPO" "$TESTY" "$CZAS" "$CMDLINE" "$DYSK" "$ZNAK" \
+    "$PACZKA" "$OGL_GLOWNA" "$OGL_BETA" "$C1_WERSJA" "$C1_GALAZ" $EMULACJA
+r=$?
+rm -f "$DYSK" "$TESTY"/akt-klucz.pem
+if [ $r -eq 0 ]; then info "aktualizacja przez sieć: wszystko zaliczone (logi: $TESTY/akt-*.log)"; else echo "[c1] aktualizacja przez sieć: BŁĄD (logi: $TESTY/akt-*.log)"; fi
+exit $r

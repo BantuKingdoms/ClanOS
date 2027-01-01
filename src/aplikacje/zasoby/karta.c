@@ -1,0 +1,287 @@
+/* C1 Zasoby — the panels of the graphics cards (0.10.10 step 2 as a tab, a badge since 0.24.0; the owner's choice of
+ * 2026-11-20: tabs with charts, the power draw of the card and of the whole laptop). 0.24.2 (the owner's wish of
+ * 2026-12-19: "pokazywane są oba GPU, jeśli są dwa", as Windows shows GPU 0 and GPU 1): a badge per card — "Karta
+ * graficzna" with one card, "Karta graficzna 1" and "2" with two; each named from its PCI numbers (ZASOBY_KARTY, the
+ * tables of modele.c).
+ * The first card is the one the zones draw with — from nadzorca's ZASOBY_KARTA once a second (c1_karta_pomiar.h): how
+ * busy it is (the time it did not sleep — i915's RC6, amdgpu's gpu_busy_percent), its clock, its power draw (RAPL
+ * "uncore") and which sessions draw with it (their graphics broker runs); the laptop's power draw from the battery (only
+ * on the battery — on mains power the battery says nothing about it). The other card — ZASOBY_KARTA_INNA: how busy and
+ * its clock (a sleeping amdgpu card says neither). 0.25.5 (the owner: "wciąż nie wiadomo, czy ta akceleracja działa"):
+ * per session what it really draws with — STREFA_KARTA, the work its broker sent to the card in the compositor's last
+ * 10 s (before: the sessions whose broker merely ran). Part of Zasoby (zasoby.h). */
+#include <stdio.h>
+#include <string.h>
+
+#include "c1_energia.h"
+#include "c1_jezyk.h"
+#include "c1_liczba.h"
+#include "c1_log.h"
+#include "modele.h"
+#include "zasoby.h"
+
+static struct karta_stan {
+    int32_t obciazenie[PROBKI], moc_karty[PROBKI], moc_laptopa[PROBKI]; /* ‰, mW; -1: unknown */
+    int32_t mhz, mhz_maks, rysuja;
+    int probek, znana, zalogowane;
+    int32_t producent, urzadzenie, rewizja; /* ZASOBY_KARTY; producent 0: not yet */
+    int stan, powod;                        /* ZASOBY_KARTA_STAN (#123): C1_KARTA_STAN_*, C1_KARTA_POW_* */
+} karty[C1_ZASOBY_KARTY_MAKS] = { { .mhz = -1, .mhz_maks = -1 }, { .mhz = -1, .mhz_maks = -1 } };
+static int ile = 1; /* how many cards (ZASOBY_KARTY e) */
+/* 0.25.5: STREFA_KARTA of this second (nowe) and of the one shown (sesje) — ZASOBY_KARTA closes a second */
+static struct c1_komunikat nowe[C1_STREFY_MAKS + 1], sesje[C1_STREFY_MAKS + 1];
+
+static void probka(int32_t *tab, int32_t v)
+{
+    memmove(tab, tab + 1, (PROBKI - 1) * sizeof *tab);
+    tab[PROBKI - 1] = v;
+}
+
+/* One sample of card `nr`: busy ‰, clock now, highest; the power draw mW of the card and of the laptop. */
+static void dane(int nr, int32_t obc, int32_t mhz, int32_t mhz_maks, int32_t moc_k, int32_t moc_l)
+{
+    struct karta_stan *s = &karty[nr];
+    probka(s->obciazenie, obc);
+    probka(s->moc_karty, moc_k);
+    probka(s->moc_laptopa, moc_l);
+    if (s->probek < PROBKI)
+        s->probek++;
+    s->mhz = mhz, s->mhz_maks = mhz_maks, s->znana = 1;
+    if (!s->zalogowane) { /* once: the tests read it */
+        s->zalogowane = 1;
+        c1_log(TAG, "karta %d: obciążenie %d‰, taktowanie %d z %d MHz, moc karty %d mW, laptop %d mW, sesje kartą 0x%x", nr,
+               (int)obc, (int)mhz, (int)mhz_maks, (int)moc_k, (int)moc_l, (unsigned)s->rysuja);
+    }
+}
+
+void karta_sesja_dane(const struct c1_komunikat *k)
+{
+    nowe[k->obiekt] = *k; /* the checks: a zone 1..C1_STREFY_MAKS */
+}
+
+void karta_dane(const struct c1_komunikat *k, int32_t laptop_mw)
+{
+    memcpy(sesje, nowe, sizeof sesje);
+    memset(nowe, 0, sizeof nowe);
+    karty[0].rysuja = k->e;
+    dane(0, k->a, k->b, k->c, k->d, laptop_mw);
+}
+
+void karta_inna_dane(const struct c1_komunikat *k)
+{
+    if (k->a < ile) /* the checks: 1..C1_ZASOBY_KARTY_MAKS-1 */
+        dane(k->a, k->b, k->c, k->d, -1, -1);
+}
+
+void karta_stan_dane(const struct c1_komunikat *k)
+{
+    karty[k->a].stan = k->b;
+    karty[k->a].powod = k->c;
+}
+
+void karty_dane(const struct c1_komunikat *k)
+{
+    struct karta_stan *s = &karty[k->a];
+    if (s->producent != k->b || s->urzadzenie != k->c || s->rewizja != k->d || ile != k->e) {
+        char nazwa[96];
+        model_karty(nazwa, sizeof nazwa, (uint16_t)k->b, (uint16_t)k->c, (uint8_t)k->d);
+        c1_log(TAG, "karta %d z %d: %04x:%04x rew. %02x — %s", (int)k->a, (int)k->e, (unsigned)k->b, (unsigned)k->c,
+               (unsigned)k->d, nazwa); /* once per change: a device, no secret */
+    }
+    s->producent = k->b, s->urzadzenie = k->c, s->rewizja = k->d, ile = k->e;
+}
+
+int karty_ile(void)
+{
+    return ile;
+}
+
+static int32_t promile(int nr)
+{
+    return karty[nr].probek ? karty[nr].obciazenie[PROBKI - 1] : -1;
+}
+
+static int spi(const struct karta_stan *s)
+{
+    return s->stan == C1_KARTA_STAN_D3HOT || s->stan == C1_KARTA_STAN_D3COLD;
+}
+
+static void takt(char *buf, size_t n, const struct karta_stan *s, const char *nieznane)
+{
+    if (spi(s))
+        snprintf(buf, n, T("karta śpi"));
+    else if (s->mhz < 0)
+        snprintf(buf, n, "%s", nieznane);
+    else if (s->mhz_maks > 0)
+        snprintf(buf, n, T("%d z %d MHz"), (int)s->mhz, (int)s->mhz_maks);
+    else
+        snprintf(buf, n, "%d MHz", (int)s->mhz);
+}
+
+/* The badge's line: the clock now, or that it sleeps. */
+static void opis(int nr, char *buf, size_t n)
+{
+    if (spi(&karty[nr]))
+        snprintf(buf, n, T("Śpi"));
+    else if (karty[nr].stan == C1_KARTA_STAN_BEZ_STEROWNIKA)
+        snprintf(buf, n, T("Bez sterownika"));
+    else if (!karty[nr].znana)
+        snprintf(buf, n, T("Zbieram dane…"));
+    else
+        takt(buf, n, &karty[nr], T("Taktowanie nieznane"));
+}
+
+static void model(int nr, char *buf, size_t n)
+{
+    model_karty(buf, n, (uint16_t)karty[nr].producent, (uint16_t)karty[nr].urzadzenie, (uint8_t)karty[nr].rewizja);
+}
+
+int32_t karta_promile(void) { return promile(0); }
+void karta_opis(char *buf, size_t n) { opis(0, buf, n); }
+void karta_model(char *buf, size_t n) { model(0, buf, n); }
+int druga_jest(void) { return ile >= 2; }
+int32_t druga_promile(void) { return promile(1); }
+void druga_opis(char *buf, size_t n) { opis(1, buf, n); }
+void druga_model(char *buf, size_t n) { model(1, buf, n); }
+
+static int jest(const struct karta_stan *s, const int32_t *v)
+{
+    for (int i = PROBKI - s->probek; i < PROBKI; i++)
+        if (v[i] >= 0)
+            return 1;
+    return 0;
+}
+
+static void waty(char *buf, size_t n, int32_t mw)
+{
+    char w[24];
+    c1_dziesietne(w, sizeof w, ((long)mw + 50) / 100);
+    snprintf(buf, n, "%s W", w);
+}
+
+static int32_t rysuj_moc(struct c1_obraz *o, const struct c1_motyw *m, int32_t y)
+{
+    const struct karta_stan *s = &karty[0];
+    char a[24], b[24], buf[64];
+    int32_t maks = 5000, k = s->moc_karty[PROBKI - 1], l = s->moc_laptopa[PROBKI - 1];
+    for (int i = PROBKI - s->probek; i < PROBKI; i++) /* the scale: the highest of the minute, whole watts up, ≥ 5 W */
+        maks = s->moc_karty[i] > maks ? s->moc_karty[i] : s->moc_laptopa[i] > maks ? s->moc_laptopa[i] : maks;
+    maks = (maks + 999) / 1000 * 1000;
+    waty(a, sizeof a, k);
+    waty(b, sizeof b, l);
+    snprintf(buf, sizeof buf, "%s%s%s%s", k >= 0 ? T("karta ") : "", k >= 0 ? a : "", k >= 0 && l >= 0 ? " · " : "",
+             l >= 0 ? b : "");
+    naglowek(o, m, y, T("Pobór mocy"), buf);
+    zmienna(PANEL_X + 120, y, PANEL_W - 120, 22, "Pobór mocy teraz");
+    c1_kolo(o, (float)PANEL_X + 4, (float)y + 34, 4, c1_kolor(m->akcent, 255));
+    c1_tekst(o, C1_CZ_MALA, PANEL_X + 14, y + 39, T("karta graficzna"), c1_kolor(m->tekst2, 255), 0);
+    c1_kolo(o, (float)PANEL_X + 134, (float)y + 34, 4, c1_kolor(m->tekst2, 255));
+    c1_tekst(o, C1_CZ_MALA, PANEL_X + 144, y + 39, T("cały laptop, gdy działa na baterii"), c1_kolor(m->tekst2, 255), 0);
+    y += 48;
+    ramka_wykresu(o, m, PANEL_X, y, PANEL_W, WYKRES_H);
+    zmienna(PANEL_X, y - 2, PANEL_W, WYKRES_H + 4, "Wykres poboru mocy");
+    if (!jest(s, s->moc_karty) && !jest(s, s->moc_laptopa)) {
+        brak(o, m, PANEL_X, y, WYKRES_H, s->znana ? T("Pobór mocy nieznany: ta karta go nie podaje, laptop jest na zasilaczu")
+                                               : T("Zbieram dane…"));
+    } else {
+        linia(o, PANEL_X, y, PANEL_W, WYKRES_H, s->moc_laptopa, s->probek, maks, m->tekst2, 0);
+        linia(o, PANEL_X, y, PANEL_W, WYKRES_H, s->moc_karty, s->probek, maks, m->akcent, 1);
+        waty(a, sizeof a, maks);
+        c1_tekst(o, C1_CZ_MALA, PANEL_X + PANEL_W - 8 - c1_tekst_szer(C1_CZ_MALA, a), y + 18, a, c1_kolor(m->tekst3, 255), 0);
+    }
+    return y + WYKRES_H + 20;
+}
+
+/* What session's measurement `k` says (0.25.5) — the words of Zasoby, the numbers of its last 10 s. */
+static void sesja_opis(const struct c1_komunikat *k, char *buf, size_t n)
+{
+    char zgl[48], fil[48];
+    if (!(k->e & C1_STREFA_KARTA_FL_MOST)) {
+        snprintf(buf, n, T("procesorem: karta nie dała szybkiej grafiki przy starcie"));
+        return;
+    }
+    if (k->e & C1_STREFA_KARTA_FL_PADL) {
+        snprintf(buf, n, T("procesorem: pośrednik grafiki się zakończył"));
+        return;
+    }
+    if (k->a > 0 || k->b > 0) {
+        snprintf(zgl, sizeof zgl, "%d %s", k->a, c1_odmiana(k->a, TS("zgłoszenie"), TS("zgłoszenia"), TS("zgłoszeń")));
+        snprintf(fil, sizeof fil, T(", filmy: %d"), k->b);
+        snprintf(buf, n, T("kartą · w 10 s %s pracy karty%s"), zgl, k->b > 0 ? fil : "");
+        return;
+    }
+    if ((k->e & C1_STREFA_KARTA_FL_STARE) || (k->c == 0 && k->d == 0)) {
+        snprintf(buf, n, T("nic teraz: okno się nie zmienia"));
+        return;
+    }
+    snprintf(buf, n, T("procesorem · w 10 s 0 zgłoszeń karty, %d %s okna"), k->c + k->d,
+             c1_odmiana(k->c + k->d, TS("obraz"), TS("obrazy"), TS("obrazów")));
+}
+
+static void rysuj_sesje_karta(struct c1_obraz *o, const struct c1_motyw *m, int32_t y)
+{
+    int n = 0;
+    char buf[128];
+    c1_tekst(o, C1_CZ_TEKST_MOCNA, PANEL_X, y + 16, T("Czym rysują sesje"), c1_kolor(m->tekst, 255), 0);
+    zmienna(PANEL_X, y + 24, PANEL_W, 4 * 22, "Sesje kartą teraz");
+    y += 28;
+    for (int nr = 1; nr <= C1_STREFY_MAKS && n < 4; nr++) {
+        const struct c1_strefa_opis *z = c1_strefa(nr);
+        const char *nazwa = strefy[nr].nazwa[0] ? c1_t_nazwa(strefy[nr].nazwa, z->sesja) : c1_t(z->tytul);
+        int32_t w;
+        if (sesje[nr].typ != C1_KOM_STREFA_KARTA)
+            continue;
+        c1_kolo(o, (float)PANEL_X + 5, (float)y + 8, 4, c1_kolor(z->kolor, 255));
+        w = c1_tekst_szer(C1_CZ_MALA_MOCNA, nazwa);
+        w = w > 160 ? 160 : w;
+        c1_tekst(o, C1_CZ_MALA_MOCNA, PANEL_X + 16, y + 13, nazwa, c1_kolor(m->tekst, 255), 160);
+        sesja_opis(&sesje[nr], buf, sizeof buf);
+        c1_tekst(o, C1_CZ_MALA, PANEL_X + 16 + w + 8, y + 13, buf, c1_kolor(m->tekst2, 255), PANEL_W - 24 - w);
+        y += 22, n++;
+    }
+    if (n == 0)
+        c1_tekst(o, C1_CZ_MALA, PANEL_X, y + 13, T("Żadna sesja z szybką grafiką nie jest otwarta."), c1_kolor(m->tekst3, 255), 0);
+}
+
+/* The chart of how busy card `nr` was and its clock; returns the y below them. */
+static int32_t rysuj_obciazenie(struct c1_obraz *o, const struct c1_motyw *m, int32_t y, int nr)
+{
+    const struct karta_stan *s = &karty[nr];
+    char a[24], buf[64];
+    int32_t z = s->obciazenie[PROBKI - 1];
+    c1_dziesietne(a, sizeof a, z);
+    snprintf(buf, sizeof buf, "%s %%", a);
+    naglowek(o, m, y, T("Obciążenie"), s->probek && z >= 0 ? buf : "");
+    c1_tekst(o, C1_CZ_MALA, PANEL_X + c1_tekst_szer(C1_CZ_TEKST_MOCNA, T("Obciążenie")) + 10, y + 16, T("ostatnia minuta"), c1_kolor(m->tekst3, 255), 0);
+    zmienna(PANEL_X + 260, y, PANEL_W - 260, 22, "Obciążenie karty teraz");
+    ramka_wykresu(o, m, PANEL_X, y + 26, PANEL_W, WYKRES_H);
+    zmienna(PANEL_X, y + 24, PANEL_W, WYKRES_H + 4, "Wykres obciążenia karty");
+    if (!jest(s, s->obciazenie))
+        brak(o, m, PANEL_X, y + 26, WYKRES_H,
+             spi(s) ? T("Karta śpi: nic nie rysuje i prawie nie bierze prądu")
+             : s->znana || s->stan == C1_KARTA_STAN_BEZ_STEROWNIKA ? T("Ta karta graficzna nie podaje swojego obciążenia") : T("Zbieram dane…"));
+    else
+        linia(o, PANEL_X, y + 26, PANEL_W, WYKRES_H, s->obciazenie, s->probek, 1000, m->akcent, 1);
+    y += 26 + WYKRES_H + 16;
+    takt(buf, sizeof buf, s, T("nieznane"));
+    naglowek(o, m, y, T("Taktowanie"), s->znana || spi(s) ? buf : "");
+    zmienna(PANEL_X + 120, y, PANEL_W - 120, 22, "Taktowanie teraz");
+    return y + 36;
+}
+
+void rysuj_karte(struct c1_obraz *o, const struct c1_motyw *m, int32_t y)
+{
+    y = rysuj_obciazenie(o, m, y, 0);
+    y = rysuj_moc(o, m, y);
+    rysuj_sesje_karta(o, m, y);
+}
+
+void rysuj_druga(struct c1_obraz *o, const struct c1_motyw *m, int32_t y)
+{
+    y = rysuj_obciazenie(o, m, y, 1);
+    c1_tekst(o, C1_CZ_TEKST_MOCNA, PANEL_X, y + 16, T("Czy śpi"), c1_kolor(m->tekst, 255), 0);
+    zmienna(PANEL_X, y + 24, PANEL_W, 22, "Czy karta śpi");
+    c1_tekst(o, C1_CZ_MALA, PANEL_X, y + 41, karta_opis_stanu(karty[1].stan, karty[1].powod), c1_kolor(m->tekst2, 255), PANEL_W);
+    c1_tekst(o, C1_CZ_MALA, PANEL_X, y + 63, T("Sesje C1 nie rysują tą kartą. Usypianie: Ustawienia → Bateria → Zasilanie."),
+             c1_kolor(m->tekst3, 255), PANEL_W);
+}

@@ -1,0 +1,548 @@
+/* C1 strefa — the window at ekran (okno.h). */
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "c1_kanal.h"
+#include "c1_klient.h"
+#include "c1_memfd.h"
+#include "c1_log.h"
+#include "c1_teraz.h"
+#include "c1_okno.h"
+#include "c1_rysuj.h"
+#include "c1_skala.h"
+#include "c1_pomiar.h"
+#include "ekran_startu.h"
+#include "c1_jezyk.h"
+#include "okno.h"
+#include "pliki.h"
+#include "pomiar.h"
+#include "strefa.h"
+
+#define OKNO_MAKS_W 1024
+#define OKNO_MAKS_H 720
+#define OKNO_MIN_W 320
+#define OKNO_MIN_H 240
+#define OKNO_ID 1
+/* The start screen (ekran_startu.c) — until the guest's program shows its window ("etap okno", T1); a guest that never
+ * said "etap start" (the test zone, future zones): until its first picture. Never longer than START_MAKS_S, then the
+ * guest's picture. Drawn by the main thread every ANIM_MS, only its ring again. */
+#define START_MAKS_S 300.0
+#define ANIM_MS 16
+
+struct prost {
+    uint32_t x0, y0, x1, y1; /* empty when x1 <= x0 */
+};
+
+static struct c1_klient kl = { .fd = -1 };
+static struct c1_powierzchnia okno;
+static uint32_t szer, wys;
+static struct prost brud[2];  /* what each half lacks of the guest's picture (under mz.zamek) */
+static int obraz_gosc;        /* the guest has shown a picture (the "Uruchamiam …" text is gone) */
+
+/* The guest's picture is in the window now (once): nadzorca hears it — 0.14.0 step 2b (ADR 0066 pkt 6), a new image of an
+ * application from the Sklep has started well. */
+static void obraz_w_oknie(void)
+{
+    struct c1_komunikat k = c1_komunikat_nowy(C1_KOM_STREFA_OBRAZ_W_OKNIE, 0, 0, 0, 0, 0, 0);
+    obraz_gosc = 1;
+    c1_wyslij(&kl, c1_komunikat_nowy(C1_KOM_OKNO_ZMIANA, OKNO_ID, 0, 0, 0, 0, 0)); /* 0.30.0: the start screen fades into it */
+    if (c1_kanal_wyslij(FD_NADZORCA, &k, sizeof k, -1) != 0)
+        mz.nieznane++;
+}
+static unsigned long klatki;
+static int czeka_okna, okno_gosc; /* "etap start" / "etap okno" from the guest (under mz.zamek) */
+/* 0.14.0 step 3 (ADR 0070): the program of an application from the Sklep downloads its package ("etap pobieranie N":
+ * N %, -1 none) or has none and no network ("etap bez-sieci") — the start screen says so and stays (under mz.zamek) */
+static int pobieranie = -1, bez_sieci;
+static int obraz_przed_oknem;     /* its first picture came while the start screen stays (logged once) */
+static int schowane;              /* closed by the user: the surface is gone, the machine ends in the background */
+static int niewidoczne;           /* minimized, or all of it under another window (C1_KOM_WIDOCZNOSC) */
+static double anim_t;             /* the start screen's last frame (c1_teraz) */
+static unsigned anim_n;
+static char sesja[C1_STREFA_NAZWA_MAKS + 1]; /* the session's name as the user set it (argv[4]), "" none */
+static int32_t hz_goscia;         /* the refresh of the guest's display (its EDID): ekran's WITAJ e */
+static int skala = 100;           /* 0.21.0 step 7: ekran's scale when the zone started (okno_polacz) */
+static int czysta[2];         /* 0.10.5 step 4: a half of a new surface still to be cleared (opaque) before copying */
+static unsigned long zmiany_rozmiaru;
+/* 0.11.0 step 1 (D1): full screen. The guest says "pelny 1/0" (vsock.c); only changes go to ekran (PELNY_EKRAN, sent by
+ * the main thread), at most PELNY_NA_S a second — a guest that flips it faster is counted, not heard. ekran decides
+ * (only after the user's gesture in the window); when C1 ends it (ROZMIAR not of the full screen while the guest is in
+ * it) the guest hears "pelny 0". Under mz.zamek. */
+#define PELNY_NA_S 4
+static int gosc_pelny; /* the guest is in full screen (as last heard) */
+static double pelny_t;
+static unsigned pelny_n;
+static unsigned long pelny_pominiete;
+
+static void dodaj(struct prost *p, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
+{
+    if (p->x1 <= p->x0) {
+        *p = (struct prost){ x0, y0, x1, y1 };
+        return;
+    }
+    p->x0 = x0 < p->x0 ? x0 : p->x0;
+    p->y0 = y0 < p->y0 ? y0 : p->y0;
+    p->x1 = x1 > p->x1 ? x1 : p->x1;
+    p->y1 = y1 > p->y1 ? y1 : p->y1;
+}
+
+void okno_zmiana(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    uint32_t x1, y1;
+    if (x >= szer || y >= wys || w == 0 || h == 0)
+        return;
+    x1 = w > szer - x ? szer : x + w;
+    y1 = h > wys - y ? wys : y + h;
+    dodaj(&brud[0], x, y, x1, y1);
+    dodaj(&brud[1], x, y, x1, y1);
+    obudz();
+}
+
+void okno_rozmiar(uint32_t *w, uint32_t *h)
+{
+    *w = szer;
+    *h = wys;
+}
+
+uint32_t okno_odswiezanie(void)
+{
+    return kl.hz_ekranu > 0 ? (uint32_t)kl.hz_ekranu : 0;
+}
+
+int okno_fd(void)
+{
+    return kl.fd;
+}
+
+int okno_niewidoczne(void)
+{
+    return niewidoczne || schowane;
+}
+
+/* The next frame of the start screen; the first two (both halves of the surface) whole, then only the ring. */
+static void rysuj_start(void)
+{
+    struct c1_obraz *o = c1_pow_rysuj(&okno);
+    struct ekran_startu e = {
+        .ciemny = kl.ustawienia[C1_UST_MOTYW], .ikona = mz.opis->ikona, .kolor = mz.opis->kolor, .tytul = c1_t(mz.opis->tytul),
+        .sesja = c1_t_nazwa(sesja, mz.opis->sesja), .pobieranie = pobieranie, .bez_sieci = bez_sieci, .t = c1_teraz() - mz.start_t, .skala = skala,
+    };
+    int32_t zm[4];
+    if (o == NULL)
+        return;
+    ekran_startu_rysuj(o, &e, anim_n < 2, zm);
+    anim_n += anim_n < 2;
+    c1_pow_zatwierdz_obszar(&kl, &okno, zm[0], zm[1], zm[2], zm[3]);
+}
+
+/* …when its time came, unless nothing on it moves. */
+static void animuj(void)
+{
+    double t = c1_teraz();
+    if ((t - anim_t) * 1000.0 < ANIM_MS || (anim_n >= 2 && bez_sieci))
+        return;
+    anim_t = t;
+    rysuj_start();
+}
+
+/* The start screen stays (under mz.zamek): no picture of the guest yet, or its program said it will show a window and
+ * has not yet — within START_MAKS_S. */
+static int start_trwa(int jest_obraz)
+{
+    return !jest_obraz ||
+           (czeka_okna && !okno_gosc && (pobieranie >= 0 || bez_sieci || c1_teraz() - mz.start_t < START_MAKS_S));
+}
+
+/* 0.28.0 (ADR 0103): C1's theme for the guest's program — at the start on the kernel's command line, then a line for
+ * every change; one that came while the guest was still starting goes with its first window. Under mz.zamek (but
+ * okno_motyw: before the machine). */
+static int motyw_c1, motyw_goscia;
+
+int okno_motyw(void)
+{
+    return motyw_goscia = motyw_c1 = kl.fd >= 0 && kl.ustawienia[C1_UST_MOTYW] == 1;
+}
+
+static void motyw_do_goscia(void)
+{
+    if (motyw_c1 == motyw_goscia || vsock_linia_cicha(motyw_c1 ? "motyw ciemny\n" : "motyw jasny\n") != 0)
+        return;
+    motyw_goscia = motyw_c1;
+    c1_log(TAG, "motyw C1: %s — gość powiadomiony", motyw_c1 ? "ciemny" : "jasny");
+}
+
+void okno_etap(int etap)
+{
+    if (etap == OKNO_ETAP_START)
+        czeka_okna = 1;
+    else if (etap == OKNO_ETAP_OKNO)
+        okno_gosc = 1, motyw_do_goscia(), czas_do_goscia(1);
+    else if (etap == OKNO_ETAP_BEZ_SIECI)
+        bez_sieci = 1;
+    anim_n = 0; /* new text: whole frames again */
+    obudz();
+}
+
+void okno_pobieranie(int procent)
+{
+    if (procent == pobieranie)
+        return;
+    pobieranie = procent >= 100 ? -1 : procent; /* the whole package: "Uruchamiam …" again, until the window */
+    bez_sieci = 0;
+    anim_n = 0;
+    obudz();
+}
+
+int okno_czas_ms(void)
+{
+    return kl.fd >= 0 && !schowane && !niewidoczne && !obraz_gosc ? ANIM_MS : -1;
+}
+
+void okno_sesja(const char *nazwa)
+{
+    char n[C1_STREFA_NAZWA_MAKS] = { 0 };
+    size_t dl = nazwa != NULL ? strnlen(nazwa, C1_STREFA_NAZWA_MAKS + 1) : 0;
+    if (dl == 0 || dl > C1_STREFA_NAZWA_MAKS)
+        return;
+    memcpy(n, nazwa, dl);
+    if (c1_strefa_nazwa_dobra(n)) { /* nadzorca's text, checked as every session's name */
+        memcpy(sesja, n, dl);
+        sesja[dl] = '\0';
+    }
+}
+
+void okno_schowaj(void)
+{
+    if (kl.fd < 0 || schowane)
+        return;
+    zamek_wez("okno: schowaj");
+    schowane = 1;
+    zamek_oddaj();
+    c1_pow_usun(&kl, &okno);
+    c1_log(TAG, "okno strefy zamknięte — maszyna kończy się w tle");
+}
+
+int okno_polacz(void)
+{
+    struct stat st;
+    if (fstat(FD_EKRAN, &st) != 0 || !S_ISSOCK(st.st_mode)) {
+        c1_log(TAG, "bez kanału do ekranu — strefa bez okna");
+        szer = 800;
+        wys = 600;
+        return 0;
+    }
+    kl.fd = FD_EKRAN;
+    okno_bufor_start();
+    c1_klient_start(&kl, TAG);
+    hz_goscia = kl.hz_ekranu;
+    /* ekran's scale in force (ADR 0089): the VMM itself counts in screen px; the margins, the start screen and the
+     * guest's program (c1.skala=, main.c) take it */
+    skala = c1_skala_jest(kl.ustawienia[C1_UST_SKALA_EKRANU]) ? kl.ustawienia[C1_UST_SKALA_EKRANU] : 100;
+    return skala;
+}
+
+/* The first window of a session: with margins on the screen, never larger than OKNO_MAKS_*. */
+static void pierwszy_rozmiar(int32_t *szerokosc, int32_t *wysokosc)
+{
+    int32_t w, h;
+    /* 0.21.0 step 6: the margins and the largest first size are interface px (ADR 0089) — the bars, the frame and the
+     * windows grow with ekran's scale */
+    w = kl.szer_ekranu - c1_na_ekran_w(160, skala);
+    w = w < c1_na_ekran_w(OKNO_MAKS_W, skala) ? w : c1_na_ekran_w(OKNO_MAKS_W, skala);
+    /* 0.10.0 step 3: C1's title bar (strefy.c in ekran) above the picture — the picture as high as before (576 px on
+     * the IdeaPad's 1366 × 768): 40 px less of the margin for the bars */
+    h = kl.wys_ekranu - c1_na_ekran_w(C1_PASEK_GORNY + C1_STREFA_TYTUL + 120, skala);
+    h = h < c1_na_ekran_w(OKNO_MAKS_H, skala) ? h : c1_na_ekran_w(OKNO_MAKS_H, skala);
+    *szerokosc = w < OKNO_MIN_W ? OKNO_MIN_W : w; /* 0.11.0 step 1: any size — the guest's mode from the EDID */
+    *wysokosc = h < OKNO_MIN_H ? OKNO_MIN_H : h;
+}
+
+void okno_start(void)
+{
+    int32_t w = kl.okno_szer, h = kl.okno_wys; /* 0.30.0: as its session left it (OKNO_SESJI) */
+    if (kl.fd < 0)
+        return;
+    if (w == 0)
+        pierwszy_rozmiar(&w, &h);
+    szer = (uint32_t)w;
+    wys = (uint32_t)h;
+    c1_pow_utworz(&kl, &okno, OKNO_ID, w, h, C1_POW_OKNO, 0, 0);
+    anim_t = c1_teraz();
+    rysuj_start();
+}
+
+/* Copies rectangle r of the guest's picture (w × h, any size) into image o (the window), opaque. */
+static void kopiuj(struct c1_obraz *o, const uint32_t *src, uint32_t w, uint32_t h, struct prost r)
+{
+    uint32_t y, x;
+    if (r.x1 > w)
+        r.x1 = w;
+    if (r.y1 > h)
+        r.y1 = h;
+    for (y = r.y0; y < r.y1; y++) {
+        const uint32_t *s = src + (size_t)y * w;
+        uint32_t *d = o->px + (size_t)y * o->krok;
+        for (x = r.x0; x < r.x1; x++)
+            d[x] = s[x] | 0xff000000u;
+    }
+}
+
+/* 0.10.11 step 2 (ADR 0051): the guest shows a buffer of the card — ekran gets it (once) and what changed; nothing is
+ * copied here. Under mz.zamek (released at the end). */
+static void obraz_z_karty(void)
+{
+    struct prost r = brud[0];
+    if (brud[1].x1 > brud[1].x0) /* after a new size one half was committed black: what either half lacks */
+        dodaj(&r, brud[1].x0, brud[1].y0, brud[1].x1, brud[1].y1);
+    if (!obraz_gosc) {
+        obraz_w_oknie();
+        r = (struct prost){ 0, 0, szer, wys };
+        c1_log(TAG, "%s z bufora karty", obraz_przed_oknem ? "ekran startu zniknął: obraz gościa" : "pierwszy obraz gościa");
+    }
+    if (r.x1 <= r.x0 || okno_bufor_wyslij(kl.fd, OKNO_ID, r.x0, r.y0, r.x1, r.y1) != 0) {
+        zamek_oddaj();
+        return;
+    }
+    brud[0] = brud[1] = (struct prost){ 0, 0, 0, 0 };
+    okno.czeka = 1; /* until RAMKA, as after a commit */
+    zamek_oddaj();
+    pomiar_zatwierdzone();
+    klatki++;
+}
+
+void okno_pelny(int tak)
+{
+    double t = c1_teraz();
+    if (tak == gosc_pelny || kl.fd < 0 || schowane)
+        return;
+    if (t - pelny_t >= 1.0)
+        pelny_t = t, pelny_n = 0;
+    if (pelny_n >= PELNY_NA_S) {
+        if (pelny_pominiete++ % 64 == 0)
+            c1_log(TAG, "gość: pełny ekran zmieniany za często — pominięte %lu", pelny_pominiete);
+        return;
+    }
+    pelny_n++;
+    gosc_pelny = tak;
+    c1_log(TAG, "gość: pełny ekran — %s", tak ? "prośba do ekranu" : "koniec");
+    /* 0.11.3: to ekran at once, each change in its order — since 0.11.2 the notifications' thread may hear several
+     * before the main thread runs, and a request the guest left at once must still reach ekran (it refuses one without
+     * the user's gesture). One message on the channel is atomic; at most PELNY_NA_S a second. */
+    c1_wyslij(&kl, c1_komunikat_nowy(C1_KOM_PELNY_EKRAN, OKNO_ID, tak, 0, 0, 0, 0));
+}
+
+void okno_obraz(void)
+{
+    struct c1_obraz *o;
+    const uint32_t *src;
+    uint32_t w = 0, h = 0;
+    uint64_t t0;
+    int pol;
+    struct prost r;
+    if (kl.fd < 0 || schowane || okno.czeka)
+        return;
+    pol = okno.pokazywana == 0 ? 1 : 0;
+    zamek_wez("okno: obraz");
+    src = gpu_obraz(&w, &h);
+    if (!obraz_gosc && start_trwa(src != NULL || okno_bufor_pokazany())) {
+        if (src != NULL && !obraz_przed_oknem++)
+            c1_log(TAG, "pierwszy obraz gościa (%ux%u) — ekran startu zostaje do okna programu strefy", w, h);
+        zamek_oddaj();
+        animuj();
+        return;
+    }
+    if (okno_bufor_pokazany() && !czysta[0] && !czysta[1]) {
+        obraz_z_karty();
+        return;
+    }
+    r = !obraz_gosc || czysta[pol] ? (struct prost){ 0, 0, szer, wys } : brud[pol];
+    if (okno_bufor_pokazany()) /* a new size: one commit of the new surface (black) first, ekran takes it then */
+        src = NULL, w = h = 0, r = (struct prost){ 0, 0, szer, wys };
+    if ((src == NULL && !okno_bufor_pokazany()) || r.x1 <= r.x0 || (o = c1_pow_rysuj(&okno)) == NULL) {
+        zamek_oddaj();
+        return;
+    }
+    if (!obraz_gosc) { /* the start screen goes: the whole window */
+        c1_wyczysc(o, 0xff000000u);
+        brud[1 - pol] = r;
+        obraz_w_oknie();
+        if (obraz_przed_oknem)
+            c1_log(TAG, "ekran startu zniknął: %s po %.1f s", okno_gosc ? "okno programu strefy" : "limit czasu",
+                   c1_teraz() - mz.start_t);
+        else
+            c1_log(TAG, "pierwszy obraz gościa (%ux%u)", w, h);
+    }
+    if (czysta[pol]) { /* a new size: what the guest's picture does not cover yet is black, never see-through */
+        c1_wyczysc(o, 0xff000000u);
+        czysta[pol] = 0;
+        if (okno_bufor_pokazany())
+            czysta[1 - pol] = 0, brud[1 - pol] = (struct prost){ 0, 0, szer, wys };
+    }
+    t0 = c1_pomiar_teraz_us();
+    if (src != NULL)
+        kopiuj(o, src, w, h, r);
+    pomiar_okno(c1_pomiar_teraz_us() - t0); /* 0.10.11 step 1 */
+    brud[pol] = (struct prost){ 0, 0, 0, 0 };
+    okno_bufor_wlasne(); /* 0.20.17: once ekran takes it, C1 shows no buffer of the card */
+    zamek_oddaj();
+    c1_pow_zatwierdz_obszar(&kl, &okno, (int32_t)r.x0, (int32_t)r.y0, (int32_t)(r.x1 - r.x0), (int32_t)(r.y1 - r.y0));
+    pomiar_zatwierdzone();
+    klatki++;
+}
+
+/* ekran gave the window a new size (ROZMIAR, 0.10.5 step 4, T12): a new surface of exactly that size, the guest told
+ * through virtio-gpu (its kernel asks for the display again, its program draws the new size). Under mz.zamek. */
+static void nowy_rozmiar(const struct c1_komunikat *m)
+{
+    uint32_t w = (uint32_t)m->a, h = (uint32_t)m->b;
+    if (gosc_pelny && m->c != C1_ROZMIAR_PELNY) { /* 0.11.0 step 1: C1 ended the full screen — the guest leaves it */
+        gosc_pelny = 0;
+        vsock_linia("pelny 0\n");
+        c1_log(TAG, "okno: C1 zakończył pełny ekran — gość powiadomiony");
+    }
+    if (w == szer && h == wys)
+        return;
+    if (w > (uint32_t)kl.szer_ekranu || h > (uint32_t)kl.wys_ekranu) { /* ekran's own limit is the work area */
+        c1_log(TAG, "okno: rozmiar %ux%u większy niż ekran — pominięty", w, h);
+        return;
+    }
+    szer = w;
+    wys = h;
+    c1_pow_zamien(&kl, &okno, (int32_t)w, (int32_t)h);
+    okno_bufor_bez_ramki();
+    czysta[0] = czysta[1] = 1;
+    brud[0] = brud[1] = (struct prost){ 0, 0, w, h };
+    anim_n = 0; /* the start screen, if it still shows: whole frames again */
+    gpu_zmiana_ekranu();
+    zmiany_rozmiaru++;
+    c1_log(TAG, "okno: nowy rozmiar %ux%u%s (zmiana %lu)", w, h,
+           m->c == C1_ROZMIAR_PELNY ? " — pełny ekran" : m->c ? " — zmaksymalizowane" : "", zmiany_rozmiaru);
+    obudz();
+}
+
+/* 0.20.17 (#28, #32): ekran confirmed the last frame (RAMKA cleared okno.czeka) — the guest hears what C1 shows now */
+static void po_ramce(int czekal)
+{
+    if (!czekal || okno.czeka)
+        return;
+    zamek_wez("okno: ramka");
+    okno_bufor_ramka();
+    zamek_oddaj();
+}
+
+static void widocznosc(int32_t a)
+{
+    niewidoczne = a != C1_WIDOCZNE;
+    vsock_linia(niewidoczne ? "widoczne 0\n" : "widoczne 1\n");
+    c1_log(TAG, "okno: %s — gość powiadomiony",
+           a == C1_WIDOCZNE ? "pokazane" : a == C1_ZASLONIETE ? "całe pod innym oknem" : "zminimalizowane");
+}
+
+int okno_odbierz(void)
+{
+    struct c1_powierzchnia *p = &okno;
+    struct c1_komunikat m;
+    int wynik = OKNO_NIC, fd, czekal = okno.czeka;
+    if (schowane) { /* nothing is shown: what ekran says is drained, nothing more */
+        while (kl.fd >= 0 && c1_odbierz(&kl, &p, 0, &m) == 1)
+            ;
+        po_ramce(czekal);
+        return wynik;
+    }
+    while (kl.fd >= 0 && c1_odbierz_fd(&kl, &p, 1, &m, &fd) == 1) {
+        zamek_wez("okno: wejście");
+        if (fd >= 0) { /* only SCHOWEK carries one (0.11.0 step 5): C1's text, the Ctrl+V right after it */
+            if (m.obiekt == OKNO_ID)
+                schowek_od_ekranu(&m, fd);
+            close(fd);
+            zamek_oddaj();
+            continue;
+        }
+        switch (m.typ) {
+        case C1_KOM_KLAWISZ:
+            if (!schowek_klawisz(m.a, m.b)) /* 0.11.0 step 5: they wait while the guest takes C1's text */
+                wejscie_klawisz(m.a, m.b);
+            pomiar_wejscie();
+            break;
+        case C1_KOM_WSKAZNIK:
+            if (m.obiekt == OKNO_ID || m.c == C1_WSK_PUSZCZENIE)
+                wejscie_wskaznik(m.a, m.b, szer, wys, m.c, m.d);
+            pomiar_wejscie();
+            break;
+        case C1_KOM_PRZEWIN:
+            if (m.obiekt == OKNO_ID)
+                wejscie_przewin(m.a, m.b, szer, wys, m.c, m.d, m.e);
+            pomiar_wejscie();
+            break;
+        case C1_KOM_SZCZYPANIE: /* 0.30.0 (ADR 0115): a pinch over the window */
+            if (m.obiekt == OKNO_ID)
+                wejscie_szczypanie(m.a, m.b, szer, wys, m.c, m.d);
+            break;
+        case C1_KOM_FOKUS:
+            if (m.a == 0)
+                wejscie_pusc();
+            break;
+        case C1_KOM_WIDOCZNOSC: /* 0.20.10: nobody sees it / shown — the guest's compositor holds its frames or draws again */
+            if (m.obiekt == OKNO_ID)
+                widocznosc(m.a);
+            break;
+        case C1_KOM_USTAWIENIE:
+            motyw_c1 = kl.ustawienia[C1_UST_MOTYW] == 1;
+            motyw_do_goscia();
+            break;
+        case C1_KOM_WITAJ: /* 0.25.12 (ADR 0096): the plan of power — another refresh of the zone's display */
+            if (kl.hz_ekranu != hz_goscia) {
+                hz_goscia = kl.hz_ekranu;
+                c1_log(TAG, "okno: ekran gościa %d Hz", (int)hz_goscia);
+                gpu_zmiana_ekranu();
+            }
+            break;
+        case C1_KOM_ZAMKNIJ:
+            wynik = OKNO_ZAMKNIJ;
+            break;
+        case C1_KOM_ROZMIAR:
+            if (m.obiekt == OKNO_ID)
+                nowy_rozmiar(&m);
+            break;
+        case C1_KOM_UPUSC_STREFA: /* 0.11.0 step 4: files dropped on the window — the copies follow from nadzorca */
+            if (m.obiekt == OKNO_ID && (uint32_t)m.a < szer && (uint32_t)m.b < wys)
+                pliki_do_upusc((uint32_t)m.a, (uint32_t)m.b, (uint32_t)m.c);
+            break;
+        default:
+            break;
+        }
+        zamek_oddaj();
+    }
+    if (!okno.czeka) /* ekran took the last frame (RAMKA): the wait for it measured */
+        pomiar_ramka();
+    po_ramce(czekal);
+    return wynik;
+}
+
+void okno_kopia(const uint8_t *t, uint32_t n)
+{
+    struct c1_komunikat m = c1_komunikat_nowy(C1_KOM_SCHOWEK_USTAW, OKNO_ID, (int32_t)n, 0, 0, 0, 0);
+    int fd = kl.fd >= 0 && !schowane ? c1_memfd_z_danymi("c1-schowek", t, n) : -1;
+    if (fd < 0)
+        return;
+    if (c1_kanal_wyslij(kl.fd, &m, sizeof m, fd) != 0)
+        c1_log(TAG, "schowek: ekran nie przyjął tekstu");
+    close(fd);
+}
+
+void okno_zamknij_goscia(void)
+{
+    zamek_wez("okno: zamknij");
+    vsock_zamknij();
+    zamek_oddaj();
+}
+
+void okno_popros_goscia(void)
+{
+    zamek_wez("okno: poproś");
+    vsock_linia("popros\n");
+    zamek_oddaj();
+}

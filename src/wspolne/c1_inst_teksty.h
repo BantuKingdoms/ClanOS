@@ -1,0 +1,49 @@
+/* C1 — what the windows of the writing program say (0.10.5 step 1): Instalator (install on a disk) and Ustawienia →
+ * Aktualizacje (update C1 on a disk) show the same progress and the same results — one table each, here. */
+#ifndef C1_INST_TEKSTY_H
+#define C1_INST_TEKSTY_H
+
+#include "c1_jezyk.h"
+#include "c1_komunikat.h"
+
+/* INST_POSTEP b: what the writing program does now. */
+static inline const char *c1_inst_etap_tekst(int etap)
+{
+    static const char *const etapy[C1_INST_ETAP_MAKS + 1] = {
+        TS("Przygotowuję…"), TS("Czyszczę dysk…"), TS("Kopiuję system…"), TS("Sprawdzam zapis…"), TS("Zapisuję tablicę partycji…"),
+    };
+    return c1_t(etapy[etap >= 1 && etap <= C1_INST_ETAP_MAKS ? etap : 0]);
+}
+
+/* INST_WYNIK a < 0: why it did not work. */
+static inline const char *c1_inst_blad_tekst(int blad)
+{
+    static const struct {
+        int kod;
+        const char *tekst;
+    } bledy[] = {
+        { C1_INST_BLAD_ZAJETY, TS("Dysk jest teraz używany przez system (jego dane są otwarte).") },
+        { C1_INST_BLAD_MALY, TS("Dysk jest za mały (potrzeba co najmniej 4 GB).") },
+        { C1_INST_BLAD_ZAPIS, TS("Zapis na dysk się nie udał. Dysk może być uszkodzony.") },
+        { C1_INST_BLAD_SPRAWDZ, TS("Dysk zwrócił inne dane niż zapisane. Dysk może być uszkodzony.") },
+        { C1_INST_BLAD_ZRODLO, TS("Nie znaleziono pendrive'a z C1 (uruchom C1 z pendrive'a albo podłącz go).") },
+        { C1_INST_BLAD_PODPIS, TS("System na pendrivie nie jest podpisaną kopią C1 (albo jest uszkodzony). Nie zapisuję go.") },
+        { C1_INST_BLAD_STARSZA, TS("Na pendrivie jest starsza wersja niż na dysku. Powrót do starszej wersji jest zablokowany.") },
+        { C1_INST_BLAD_PRZERWANE, TS("Program zapisujący zakończył się bez wyniku.") },
+        { C1_INST_BLAD_TRWA, TS("Trwa już zapis C1 na dysk w drugim oknie (Instalator albo Ustawienia). Poczekaj na koniec.") },
+        { C1_INST_BLAD_SIEC, TS("Pobieranie przerwało się albo przyszło coś innego niż nowa wersja C1. Nic nie zmieniono.") },
+        { C1_INST_BLAD_MIEJSCE, TS("Na tym dysku nie ma miejsca na pobraną wersję. Zaktualizuj C1 z pendrive'a.") },
+        { C1_INST_BLAD_UKLAD, TS("Na dysku jest starszy układ C1 (mniej miejsca na system). Zainstaluj C1 od nowa z pendrive'a "
+                              "(Instalator). Dane z tego dysku przepadną.") },
+        { C1_INST_BLAD_TABLICA, TS("Tablica partycji tego dysku zmieniła się albo jest uszkodzona. Nic nie zapisano. "
+                                "Uruchom ponownie komputer z pendrive'a i spróbuj jeszcze raz.") },
+        { C1_INST_BLAD_ODCZYT, TS("Odczyt z pendrive'a z C1 się nie udał. Sprawdź pendrive albo użyj innego portu USB.") },
+    };
+    unsigned i;
+    for (i = 0; i < sizeof bledy / sizeof bledy[0]; i++)
+        if (bledy[i].kod == blad)
+            return c1_t(bledy[i].tekst);
+    return T("Dysk zniknął albo się zmienił. Sprawdź jeszcze raz.");
+}
+
+#endif
