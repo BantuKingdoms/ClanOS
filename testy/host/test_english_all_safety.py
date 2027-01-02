@@ -32,7 +32,8 @@ class ConverterSafetyTests(unittest.TestCase):
         self.repo.mkdir()
         self.reports = base / "reports"
         self.reports.mkdir()
-        shutil.copy2(CONVERTER, self.repo / "english_all.py")
+        for name in ("english_all.py", "english_dictionary.py", "english_concepts.py"):
+            shutil.copy2(CONVERTER.parent / name, self.repo / name)
 
     def put(self, relative: str, text: str) -> Path:
         path = self.repo / relative
@@ -60,12 +61,11 @@ class ConverterSafetyTests(unittest.TestCase):
         return result
 
     def test_apply_does_not_rewrite_its_own_converter(self) -> None:
-        converter = self.repo / "english_all.py"
-        before = converter.read_bytes()
-
+        converters = [self.repo / name for name in
+                      ("english_all.py", "english_dictionary.py", "english_concepts.py")]
+        before = [path.read_bytes() for path in converters]
         self.apply()
-
-        self.assertEqual(converter.read_bytes(), before)
+        self.assertEqual([path.read_bytes() for path in converters], before)
 
     def test_gate_reports_stay_outside_scan_and_do_not_contaminate_next_run(self) -> None:
         self.put("README.md", POLISH_ASCII + "\n")
