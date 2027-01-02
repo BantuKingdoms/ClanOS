@@ -48,4 +48,3 @@ vsock wayland dmabuf drm kms edid rfkill mac80211 hwsim libnotify libva radeonsi
 a2dp avrcp sbc eapol dhcp sntp socks http https udp tcp ip eth wlan rfcomm hid uhid hogp eir sdp mgmt att gatt
 l2cap hci le mtu crc sha aes gpt mbr fat exfat ntfs png jpeg jpg gif webp bmp ppm flac mp3 wav ogg h264 vp9 av1
 aac va egl gl gbm xdg gtk glib dbus udev uevent c1 clan os init""".split())
-
