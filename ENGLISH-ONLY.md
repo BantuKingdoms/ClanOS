@@ -1,12 +1,16 @@
-# English-only conversion — DRAFT, UNVERIFIED
+# English-only conversion: draft
 
-Status: tooling only. The conversion has NOT been applied to the codebase in this PR.
-`english_all.py` is fail-closed: `audit` refuses to proceed on any duplicate or real
-name clash; `apply` aborts unless the audit is clean; `gate` fails while any Polish remains.
+The conversion is not applied by this PR. The gate scans third-party files too;
+third-party and license files must be reviewed rather than silently excluded.
+The current word-based gate is a screening tool, not proof that all content is
+English. Images, unsupported formats and translation accuracy require review.
 
-Run order (CI does this): audit -> apply -> gate -> make testy-host -> QEMU suite.
+The audit blocks ambiguous names, destination clashes and identifier merges.
+Reports are written outside the repository. Set `ENGLISH_REPORT_DIR` to choose
+that location. The converter preserves its own source and does not automatically
+rewrite vendor or license files. Those files remain subject to the gate.
 
-Breaking change when applied: on-disk keys are renamed (c1_lang, C1-DATA, C1-VAULT).
-Existing installs/vaults will not be readable. Fresh installs only.
-
-Do not merge until the audit is clean and the full test suite passes on CI.
+Do not merge until outstanding findings are resolved, conversions reviewed,
+host tests and QEMU tests pass, and storage compatibility is addressed. Applying
+renames changes persistent keys, so existing installs and vaults require a
+migration plan. This workflow does not yet run QEMU tests.
