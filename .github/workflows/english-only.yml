@@ -1,0 +1,32 @@
+name: english-only
+on:
+  workflow_dispatch:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - name: Audit (must be clean)
+        run: python3 english_all.py audit .
+      - name: Apply
+        run: python3 english_all.py apply .
+      - name: Zero-Polish gate
+        run: python3 english_all.py gate .
+      - name: Host tests
+        run: make testy-host
+      - name: Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: english-reports
+          path: |
+            english_decisions.txt
+            english_worklist.txt
+            english_rename_map.json
+            english_file_map.json
