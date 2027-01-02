@@ -117,4 +117,3 @@ powinien powinna mozliwe rowniez juz jeszcze zawsze nigdy dzisiaj wczoraj jutro 
 PL = re.compile(r'[\u0105\u0107\u0119\u0142\u0144\u00f3\u015b\u017a\u017c\u0104\u0106\u0118\u0141\u0143\u00d3\u015a\u0179\u017b]')
 TEXT_EXT = {".c",".h",".sh",".py",".md",".txt",".js",".css",".html",".yml",".yaml",".json",".xml",".ini",
             ".config",".desktop",".list",".xcd",".asc",".patch",".ids",".xkb",".asl",".svg",""}
-
