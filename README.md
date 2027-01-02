@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/obrazy/logo.svg" width="88" alt="The Clan C1 mark: three layers of paper in shades of terracotta">
+<img src="docs/obrazy/logo.svg" width="176" alt="Bantu logo: African savanna artwork with the BANTU wordmark">
 
 # Clan C1 "Sovereign"
 
