@@ -15,7 +15,7 @@
  * reaches the log but the generations. */
 #include "nadzorca.h"
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_tpm.h"
 
 #define TPM_WEZEL DEV "/tpm0"
@@ -188,8 +188,8 @@ void tpm_epoka(const struct c1_komunikat *k)
 {
     uint8_t id[8];
     uint64_t gen = c1_kom_u64(k->c, k->d);
-    c1_z32(id, (uint32_t)k->a);
-    c1_z32(id + 4, (uint32_t)k->b);
+    c1_write32(id, (uint32_t)k->a);
+    c1_write32(id + 4, (uint32_t)k->b);
     if (!dane_jest || memcmp(id, dane_id, sizeof id) != 0 || gen > dane_gen)
         dane_gen = gen;
     memcpy(dane_id, id, sizeof id);

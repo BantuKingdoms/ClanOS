@@ -1,7 +1,7 @@
 /* C1 — host test of the types of files (c1_dok_typ.c) and of files saved by an older C1 looked at once more
  * (src/skarbiec/dok_typy.c). Part of test_dokumenty (test_dokumenty.h). */
 #define C1_TEST_CZESC
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_tekst_kod.h"
 #include "test_dokumenty.h"
 
@@ -128,9 +128,9 @@ static void wpis_ole(size_t m, const char *nazwa, uint32_t lewy, uint32_t prawy,
     memset(b + m, 0, 128);
     for (size_t i = 0; nazwa[i]; i++)
         b[m + 2 * i] = (uint8_t)nazwa[i];
-    c1_z32(b + m + 68, lewy);
-    c1_z32(b + m + 72, prawy);
-    c1_z32(b + m + 76, dziecko);
+    c1_write32(b + m + 68, lewy);
+    c1_write32(b + m + 72, prawy);
+    c1_write32(b + m + 76, dziecko);
 }
 
 #define NIC 0xffffffffu
@@ -142,12 +142,12 @@ static void ole_plik(const char *strumien, const char *obcy)
     memset(b, 0, 4096);
     memcpy(b, "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", 8);
     b[30] = 9; /* sectors of 512 bytes */
-    c1_z32(b + 48, 1);
+    c1_write32(b + 48, 1);
     memset(b + 76, 0xff, 436);
-    c1_z32(b + 76, 0);
+    c1_write32(b + 76, 0);
     memset(b + 512, 0xff, 512);
-    c1_z32(b + 512 + 4, 3);
-    c1_z32(b + 512 + 12, 0xfffffffeu);
+    c1_write32(b + 512 + 4, 3);
+    c1_write32(b + 512 + 12, 0xfffffffeu);
     wpis_ole(1024, "Root Entry", NIC, NIC, 2);
     wpis_ole(1024 + 128, obcy, NIC, NIC, NIC);
     wpis_ole(1024 + 256, "ObjectPool", 3, 5, 1);
@@ -172,15 +172,15 @@ static void test_stary_office(void)
     EXPECT(c1_dok_typ(b, 4096, 4096) == C1_TYP_DOC);
     ole_plik("Nieznany", "Workbook"); /* …and an unknown file with one is unknown */
     EXPECT(c1_dok_typ(b, 4096, 4096) == C1_TYP_INNY);
-    c1_z32(b + 2048 + 128 + 68, 2); /* a tree that goes round */
-    c1_z32(b + 512 + 12, 1);        /* …and a chain that does */
+    c1_write32(b + 2048 + 128 + 68, 2); /* a tree that goes round */
+    c1_write32(b + 512 + 12, 1);        /* …and a chain that does */
     EXPECT(c1_dok_typ(b, 4096, 4096) == C1_TYP_INNY);
     EXPECT(ole("WordDocument", 1100) == C1_TYP_INNY); /* the directory past what was read */
     b[512] = 0xec, b[513] = 0xa5;                     /* …then the first sector tells */
     EXPECT(c1_dok_typ(b, 1100, 1u << 24) == C1_TYP_DOC);
     memcpy(b + 512, "\x09\x08\x10\x00\x00\x06\x05\x00", 8);
     EXPECT(c1_dok_typ(b, 1100, 1u << 24) == C1_TYP_XLS);
-    c1_z32(b + 48, 0xfffffffeu); /* a directory that is nowhere */
+    c1_write32(b + 48, 0xfffffffeu); /* a directory that is nowhere */
     b[512] = 1;
     EXPECT(c1_dok_typ(b, 1100, 1u << 24) == C1_TYP_INNY);
 }

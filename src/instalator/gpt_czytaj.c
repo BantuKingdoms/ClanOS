@@ -4,7 +4,7 @@
 #include <string.h>
 
 #include "c1_gpt.h"
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 
 #define CZESCI_MAKS 255                 /* used entries C1 can number (c1_mapa_czesc.nr) */
 
@@ -27,25 +27,25 @@ int c1_gpt_nagl_sprawdz(uint8_t *b, uint32_t sektor, uint64_t sektory, uint64_t 
     uint64_t wpisy_sektory;
     if (memcmp(b, "EFI PART", 8) != 0)
         return 0;
-    hs = c1_c32(b + 12);
-    if (c1_c32(b + 8) != 0x00010000u || hs < 92 || hs > sektor)
+    hs = c1_read32(b + 12);
+    if (c1_read32(b + 8) != 0x00010000u || hs < 92 || hs > sektor)
         return 0;
-    crc = c1_c32(b + 16);
+    crc = c1_read32(b + 16);
     memset(b + 16, 0, 4);
     if (c1_crc32(b, hs) != crc) {
-        c1_z32(b + 16, crc);
+        c1_write32(b + 16, crc);
         return 0;
     }
-    c1_z32(b + 16, crc);
+    c1_write32(b + 16, crc);
     h->rozmiar_nagl = hs;
-    h->moj = c1_c64(b + 24);
-    h->drugi = c1_c64(b + 32);
-    h->pierwszy = c1_c64(b + 40);
-    h->ostatni = c1_c64(b + 48);
-    h->wpisy_lba = c1_c64(b + 72);
-    h->n = c1_c32(b + 80);
-    h->rozmiar = c1_c32(b + 84);
-    h->crc_wpisow = c1_c32(b + 88);
+    h->moj = c1_read64(b + 24);
+    h->drugi = c1_read64(b + 32);
+    h->pierwszy = c1_read64(b + 40);
+    h->ostatni = c1_read64(b + 48);
+    h->wpisy_lba = c1_read64(b + 72);
+    h->n = c1_read32(b + 80);
+    h->rozmiar = c1_read32(b + 84);
+    h->crc_wpisow = c1_read32(b + 88);
     if (h->moj != lba || h->pierwszy < 2 || h->pierwszy > h->ostatni || h->ostatni >= sektory || h->n == 0 ||
         h->rozmiar < 128 || h->rozmiar % 8 != 0 || h->rozmiar > 1024 || (uint64_t)h->n * h->rozmiar > C1_GPT_WPISY_MAKS_BAJTY)
         return 0;
@@ -82,9 +82,9 @@ static int nazwa_jest(const uint8_t *w, const char *nazwa)
 {
     size_t k, l = strlen(nazwa);
     for (k = 0; k < l; k++)
-        if (c1_c16(w + 56 + 2 * k) != (uint16_t)(unsigned char)nazwa[k])
+        if (c1_read16(w + 56 + 2 * k) != (uint16_t)(unsigned char)nazwa[k])
             return 0;
-    return l == 36 || c1_c16(w + 56 + 2 * l) == 0;
+    return l == 36 || c1_read16(w + 56 + 2 * l) == 0;
 }
 
 /* Microsoft basic data: what begins it decides — BitLocker, NTFS (Windows), else a data partition. */
@@ -110,8 +110,8 @@ static int zbierz(const struct c1_gpt_we *we, const struct c1_mapa_dysk *d, cons
             continue;
         if (i >= CZESCI_MAKS)
             return -1;
-        c.od = c1_c64(w + 32);
-        c.do_ = c1_c64(w + 40);
+        c.od = c1_read64(w + 32);
+        c.do_ = c1_read64(w + 40);
         if (c.od > c.do_ || c.od < h->pierwszy || c.do_ > h->ostatni)
             return -1;
         c.nr = (uint8_t)(i + 1);

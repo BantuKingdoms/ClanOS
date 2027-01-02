@@ -3,7 +3,7 @@
  * a few at a time in the quiet moments (przerwy.c), and only their entries change — never the content, nor the time of
  * the last change. Object "rozpoznane" holds the build time of the C1 that did it. Part of skarbiec (dok_wew.h). */
 #include "dok_wew.h"
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_log.h"
 #include "skarbiec.h"
 
@@ -21,7 +21,7 @@ void dok_typy_zacznij(void)
     uint8_t b[8];
     uint32_t dl;
     int zrobione = ob_czytaj(WL, OBIEKT, b, sizeof b, &dl) == C1_MAG_OK && dl == sizeof b &&
-                   (int64_t)c1_c64(b) == (int64_t)C1_CZAS_BUDOWY;
+                   (int64_t)c1_read64(b) == (int64_t)C1_CZAS_BUDOWY;
     tp.trwa = !zrobione;
     tp.sprawdzone = tp.zmienione = 0;
     tp.ostatni = 0;
@@ -50,7 +50,7 @@ static void koniec(void)
     tp.trwa = 0;
     if (tp.sprawdzone == 0) /* nothing read: the next start asks as cheaply */
         return;
-    c1_z64(b, (uint64_t)C1_CZAS_BUDOWY);
+    c1_write64(b, (uint64_t)C1_CZAS_BUDOWY);
     ob_zapisz(WL, OBIEKT, b, sizeof b); /* failing: once more after the next start */
     if (tp.zmienione > 0)
         c1_log(TAG, "pliki: rozpoznane na nowo %d z %d", tp.zmienione, tp.sprawdzone);

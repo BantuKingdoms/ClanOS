@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_pendrive.h"
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
@@ -17,7 +17,7 @@ static uint8_t b[C1_PEN_LISTA_MAKS];
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
-    uint32_t folder = size >= 12 ? c1_c32(data + 8) : 0;
+    uint32_t folder = size >= 12 ? c1_read32(data + 8) : 0;
     int wiecej, n = c1_pen_lista_czytaj(data, size, folder, w, gdzie, C1_PEN_WPISOW, &wiecej);
     if (n < 0)
         return 0;

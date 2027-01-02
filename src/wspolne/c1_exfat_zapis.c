@@ -7,7 +7,7 @@
 
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 
 #define T_MAPA 0x81
 #define T_WIELKIE 0x82
@@ -87,7 +87,7 @@ static int wielkie_kawalek(void *ctx, const void *buf, uint32_t n)
 
 static int wielkie_jest(struct exfat_zapis *z, const uint8_t *e)
 {
-    struct exfat_plik p = { c1_c32(e + 20), 0, c1_c64(e + 24), c1_c64(e + 24) };
+    struct exfat_plik p = { c1_read32(e + 20), 0, c1_read64(e + 24), c1_read64(e + 24) };
     struct wielkie w = { z, 0, 0, 0, 0, 0 };
     int r;
     for (uint32_t i = 0; i < 65536; i++)
@@ -96,7 +96,7 @@ static int wielkie_jest(struct exfat_zapis *z, const uint8_t *e)
         return NOSNIK_BLAD_TYLKO;
     if ((r = exfat_czytaj_od(&z->f, NULL, &p, 0, (uint32_t)p.rozmiar, wielkie_kawalek, &w)) != 0)
         return r;
-    return w.suma == c1_c32(e + 4) ? 0 : NOSNIK_BLAD_TYLKO;
+    return w.suma == c1_read32(e + 4) ? 0 : NOSNIK_BLAD_TYLKO;
 }
 
 int exfat_z_otworz(struct exfat_zapis *z, const struct c1_pisak *p, uint64_t start)
@@ -111,10 +111,10 @@ int exfat_z_otworz(struct exfat_zapis *z, const struct c1_pisak *p, uint64_t sta
         return r;
     if (b[110] != 1) /* two FATs, two maps (TexFAT) */
         return NOSNIK_BLAD_TYLKO;
-    z->czysty = (c1_c16(b + 106) & BRUDNY) == 0;
+    z->czysty = (c1_read16(b + 106) & BRUDNY) == 0;
     exfat_spacer_od(&z->f, &s, NULL);
     while ((r = exfat_spacer_wpis(&z->f, &s, e, &pol)) > 0 && e[0] != 0) {
-        if (e[0] == T_MAPA && (r = mapa_jest(z, c1_c32(e + 20), c1_c64(e + 24))) != 0)
+        if (e[0] == T_MAPA && (r = mapa_jest(z, c1_read32(e + 20), c1_read64(e + 24))) != 0)
             return r;
         if (e[0] == T_WIELKIE && (r = wielkie_jest(z, e)) != 0)
             return r;
@@ -153,7 +153,7 @@ static int ustaw(struct exfat_zapis *z, uint32_t k, uint32_t v)
     uint8_t *w;
     int r = c1_tablica_daj(&z->p, &z->fat, (uint64_t)k * 4, 4, 1, &w);
     if (r == 0)
-        c1_z32(w, v);
+        c1_write32(w, v);
     return r;
 }
 
@@ -263,7 +263,7 @@ static int zapisz_zestaw(struct exfat_zapis *z, struct exfat_zestaw *zs)
         for (int j = 0; j < EXFAT_WPIS; j++)
             if (i > 0 || (j != 2 && j != 3))
                 suma = dodaj(suma, zs->e[i][j]);
-    c1_z16(zs->e[0] + 2, suma);
+    c1_write16(zs->e[0] + 2, suma);
     for (int i = 0; i < zs->ile && r == 0; i++)
         r = pisz(z, zs->gdzie[i], zs->e[i], EXFAT_WPIS);
     return r;
@@ -296,10 +296,10 @@ static void nazwij(const struct exfat_zapis *z, struct exfat_zestaw *zs, const c
     for (int i = 0; i < n; i++) {
         uint16_t w = z->wielkie[u[i]];
         zs->e[2 + i / 15][0] = EXFAT_T_NAZWA;
-        c1_z16(zs->e[2 + i / 15] + 2 + 2 * (i % 15), u[i]);
+        c1_write16(zs->e[2 + i / 15] + 2 + 2 * (i % 15), u[i]);
         suma = dodaj(dodaj(suma, (uint8_t)w), (uint8_t)(w >> 8));
     }
-    c1_z16(zs->e[1] + 4, suma);
+    c1_write16(zs->e[1] + 4, suma);
 }
 
 static void nowy_zestaw(const struct exfat_zapis *z, struct exfat_zestaw *zs, const char *nazwa, int jest_folder,
@@ -308,17 +308,17 @@ static void nowy_zestaw(const struct exfat_zapis *z, struct exfat_zestaw *zs, co
     uint8_t *p = zs->e[0], *s = zs->e[1];
     memset(zs, 0, sizeof *zs);
     p[0] = EXFAT_T_PLIK;
-    c1_z16(p + 4, jest_folder ? EXFAT_ATR_FOLDER : ATR_ARCHIWUM);
+    c1_write16(p + 4, jest_folder ? EXFAT_ATR_FOLDER : ATR_ARCHIWUM);
     for (int i = 0; i < 3; i++) { /* made, changed, opened */
-        c1_z16(p + 8 + 4 * i, c->t);
-        c1_z16(p + 10 + 4 * i, c->d);
+        c1_write16(p + 8 + 4 * i, c->t);
+        c1_write16(p + 10 + 4 * i, c->d);
         p[22 + i] = c->strefa;
     }
     s[0] = EXFAT_T_STRUMIEN;
     s[1] = PRZYDZIELALNY;
-    c1_z64(s + 8, rozmiar);
-    c1_z32(s + 20, klaster);
-    c1_z64(s + 24, rozmiar);
+    c1_write64(s + 8, rozmiar);
+    c1_write32(s + 20, klaster);
+    c1_write64(s + 24, rozmiar);
     nazwij(z, zs, nazwa);
 }
 
@@ -343,8 +343,8 @@ static int dolacz(struct exfat_zapis *z, struct exfat_miejsce *m, uint32_t ostat
     m->plik.rozmiar += z->f.klaster;
     m->plik.zapisane = m->plik.rozmiar;
     zs.e[1][1] &= (uint8_t)~EXFAT_CIAGLY;
-    c1_z64(zs.e[1] + 8, m->plik.rozmiar);
-    c1_z64(zs.e[1] + 24, m->plik.rozmiar);
+    c1_write64(zs.e[1] + 8, m->plik.rozmiar);
+    c1_write64(zs.e[1] + 24, m->plik.rozmiar);
     return zapisz_zestaw(z, &zs);
 }
 
@@ -429,7 +429,7 @@ static int zwolnij_drzewo(struct exfat_zapis *z, const struct exfat_plik *folder
         t = exfat_zestaw_plik(&zs);
         if (!poprawny(&z->f, t.klaster) || t.rozmiar == 0)
             continue;
-        if ((c1_c16(zs.e[0] + 4) & EXFAT_ATR_FOLDER) && n < GLEBOKOSC) {
+        if ((c1_read16(zs.e[0] + 4) & EXFAT_ATR_FOLDER) && n < GLEBOKOSC) {
             p[n] = t;
             exfat_spacer_od(&z->f, &s[n++], &t);
         } else {
@@ -473,5 +473,5 @@ int exfat_z_usun(struct exfat_zapis *z, const struct exfat_miejsce *folder, uint
     p = exfat_zestaw_plik(&zs);
     if (!poprawny(&z->f, p.klaster) || p.rozmiar == 0)
         return 0;
-    return c1_c16(zs.e[0] + 4) & EXFAT_ATR_FOLDER ? zwolnij_drzewo(z, &p) : exfat_z_zwolnij(z, &p);
+    return c1_read16(zs.e[0] + 4) & EXFAT_ATR_FOLDER ? zwolnij_drzewo(z, &p) : exfat_z_zwolnij(z, &p);
 }

@@ -14,7 +14,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_io.h"
 #include "c1_kanal.h"
 #include "c1_klatka.h"
@@ -96,9 +96,9 @@ static int prosba_z_memfd(const struct c1_komunikat *k, int fd, struct prosba *p
     if (c1_memfd_czytaj(fd, b, droga + (nl > 0 ? 8 + nl : 0)) != 0)
         return C1_PEN_BLAD_PAMIEC;
     for (int i = 0; i < k->a; i++)
-        p->droga[i] = c1_c64(b + 8 * i);
+        p->droga[i] = c1_read64(b + 8 * i);
     if (nl > 0) {
-        p->czas = (int64_t)c1_c64(b + droga);
+        p->czas = (int64_t)c1_read64(b + droga);
         memcpy(p->nazwa, b + droga + 8, nl);
     }
     return p->czas >= 0 ? 0 : C1_PEN_BLAD_BRAK;

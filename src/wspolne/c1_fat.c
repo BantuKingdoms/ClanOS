@@ -5,7 +5,7 @@
  * the number of clusters. */
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_fat.h"
 
 #define KAWALEK (64u << 10)
@@ -34,14 +34,14 @@ static int bpb(struct fat *f, uint64_t start)
     int r = czytaj(f, start, b, sizeof b), typ;
     if (r != 0)
         return r == FAT_BLAD_ODCZYT ? r : FAT_BLAD_FORMAT;
-    bps = c1_c16(b + 11);
+    bps = c1_read16(b + 11);
     spc = b[13];
-    res = c1_c16(b + 14);
+    res = c1_read16(b + 14);
     nfat = b[16];
-    korzen = c1_c16(b + 17);
-    razem = c1_c16(b + 19) ? c1_c16(b + 19) : c1_c32(b + 32);
-    fatsz = c1_c16(b + 22) ? c1_c16(b + 22) : c1_c32(b + 36);
-    korzen_k = c1_c32(b + 44);
+    korzen = c1_read16(b + 17);
+    razem = c1_read16(b + 19) ? c1_read16(b + 19) : c1_read32(b + 32);
+    fatsz = c1_read16(b + 22) ? c1_read16(b + 22) : c1_read32(b + 36);
+    korzen_k = c1_read32(b + 44);
     if ((b[0] != 0xeb && b[0] != 0xe9) || b[510] != 0x55 || b[511] != 0xaa || bps < 512 || bps > FAT_SEKTOR_MAKS ||
         !potega2(bps) || !potega2(spc) || spc * bps > FAT_KLASTER_MAKS || res == 0 || nfat < 1 || nfat > 2 ||
         fatsz == 0 || razem == 0)
@@ -52,7 +52,7 @@ static int bpb(struct fat *f, uint64_t start)
     klastrow = (uint32_t)((razem - meta) / spc);
     /* FAT32 when its boot sector says so (no 16-bit FAT size, no fixed root folder), as Linux reads it — also with
      * fewer than 65 525 clusters (mformat -F, some cameras, small cards; L13 of plan 0.8.2); else by the count */
-    typ = c1_c16(b + 22) == 0 && korzen == 0 ? 32 : klastrow < 4085 ? 12 : klastrow < 65525 ? 16 : 0;
+    typ = c1_read16(b + 22) == 0 && korzen == 0 ? 32 : klastrow < 4085 ? 12 : klastrow < 65525 ? 16 : 0;
     if (klastrow == 0 || klastrow > 0x0ffffff5u || typ == 0 ||
         (typ == 32 ? korzen_k < 2 || korzen_k > klastrow + 1 : korzen == 0))
         return FAT_BLAD_FORMAT;
@@ -71,7 +71,7 @@ static int bpb(struct fat *f, uint64_t start)
     f->klastrow = klastrow;
     f->n_fat = nfat;
     f->fat_bajty = (uint64_t)fatsz * bps;
-    f->fsinfo = typ == 32 && c1_c16(b + 48) != 0 && c1_c16(b + 48) < res ? c1_c16(b + 48) : 0;
+    f->fsinfo = typ == 32 && c1_read16(b + 48) != 0 && c1_read16(b + 48) < res ? c1_read16(b + 48) : 0;
     f->bufor_jest = 0;
     return 0;
 }
@@ -128,7 +128,7 @@ static int nastepny(struct fat *f, uint32_t k, uint32_t *nast)
     for (int i = 0; i < bajtow; i++)
         if ((r = bajt_fat(f, od + (uint64_t)i, &b[i])) != 0)
             return r;
-    v = c1_c32(b);
+    v = c1_read32(b);
     if (f->typ == 12) {
         v = k & 1 ? v >> 4 : v & 0xfff;
         koniec = 0xff8;
@@ -182,7 +182,7 @@ void fat_dluga_czesc(struct fat_dluga *d, const uint8_t e[FAT_WPIS])
         return;
     }
     for (int i = 0; i < 13; i++)
-        d->z[(nr - 1) * 13 + i] = c1_c16(e + fat_dluga_miejsca[i]);
+        d->z[(nr - 1) * 13 + i] = c1_read16(e + fat_dluga_miejsca[i]);
     d->czeka = nr - 1;
     d->gotowa = nr == 1;
 }
@@ -197,7 +197,7 @@ void fat_wpis_nazwa(const struct fat_dluga *d, const uint8_t e[FAT_WPIS], char o
 
 uint32_t fat_wpis_klaster(const struct fat *f, const uint8_t e[FAT_WPIS])
 {
-    return c1_c16(e + 26) | (f->typ == 32 ? (uint32_t)c1_c16(e + 20) << 16 : 0);
+    return c1_read16(e + 26) | (f->typ == 32 ? (uint32_t)c1_read16(e + 20) << 16 : 0);
 }
 
 /* Days since 1970-01-01 of a date (H. Hinnant's days_from_civil). */
@@ -269,8 +269,8 @@ static int krotki(const struct fat *f, const uint8_t *e, uint64_t polozenie, con
     w->polozenie = polozenie;
     w->folder = (atr & FAT_ATR_FOLDER) != 0;
     w->klaster = fat_wpis_klaster(f, e);
-    w->rozmiar = w->folder ? 0 : c1_c32(e + 28);
-    w->czas = fat_czas(c1_c16(e + 22), c1_c16(e + 24));
+    w->rozmiar = w->folder ? 0 : c1_read32(e + 28);
+    w->czas = fat_czas(c1_read16(e + 22), c1_read16(e + 24));
     fat_wpis_nazwa(d, e, w->nazwa);
     if (w->nazwa[0] == '.') /* ".Trashes", "._photo.jpg": hidden on the stick's other systems */
         return -1;

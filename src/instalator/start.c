@@ -11,7 +11,7 @@
 
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_log.h"
 #include "monocypher.h"
 
@@ -86,10 +86,10 @@ static void przenumeruj(uint8_t *buf, uint32_t n)
         uint8_t *e = buf + j;
         if ((e[11] & 0x3F) == 0x0F)
             continue; /* a part of a long name: no cluster */
-        v = (uint32_t)c1_c16(e + 20) << 16 | c1_c16(e + 26);
+        v = (uint32_t)c1_read16(e + 20) << 16 | c1_read16(e + 26);
         v = v >= 2 && v <= zr.klastrow + 1 ? mapa[v] : 0;
-        c1_z16(e + 20, (uint16_t)(v >> 16));
-        c1_z16(e + 26, (uint16_t)(v & 0xFFFF));
+        c1_write16(e + 20, (uint16_t)(v >> 16));
+        c1_write16(e + 26, (uint16_t)(v & 0xFFFF));
     }
 }
 
@@ -128,10 +128,10 @@ static enum start_wynik fat_zmien(const struct start_cel *cel, int (*nowa)(uint3
         if (cel->we.czytaj(cel->we.ctx, dysk.fat_od + (uint64_t)b * dysk.sektor, blok, dysk.sektor) != 0)
             return START_BLAD_ZAPIS;
         for (i = 0; i < na_blok; i++) {
-            uint32_t k = b * na_blok + i, stara = c1_c32(blok + 4 * i), v;
+            uint32_t k = b * na_blok + i, stara = c1_read32(blok + 4 * i), v;
             if (k < 2 || k > dysk.klastrow + 1 || !nowa(k, stara & C1_FAT32_KONIEC, &v))
                 continue;
-            c1_z32(blok + 4 * i, (stara & ~C1_FAT32_KONIEC) | v);
+            c1_write32(blok + 4 * i, (stara & ~C1_FAT32_KONIEC) | v);
             zmiana = 1;
         }
         for (n = 0; n < dysk.n_fat; n++) { /* a copy that differs (a power cut between the copies) is made the same */
@@ -178,18 +178,18 @@ static enum start_wynik przelacz(const struct start_cel *cel, uint32_t korzen)
     uint32_t kopia, fsi;
     if (cel->we.czytaj(cel->we.ctx, 0, blok, dysk.sektor) != 0)
         return START_BLAD_ZAPIS;
-    c1_z32(blok + 44, (c1_c32(blok + 44) & ~C1_FAT32_KONIEC) | korzen);
+    c1_write32(blok + 44, (c1_read32(blok + 44) & ~C1_FAT32_KONIEC) | korzen);
     if (cel->pisz(cel->we.ctx, 0, blok, dysk.sektor) != 0 || cel->synchronizuj(cel->we.ctx) != 0)
         return START_BLAD_ZAPIS;
     c1_log(TAG, "pliki startowe: przełączone na nowe");
-    kopia = c1_c16(blok + 50);
-    fsi = c1_c16(blok + 48);
+    kopia = c1_read16(blok + 50);
+    fsi = c1_read16(blok + 48);
     if (kopia != 0 && kopia < dysk.zarezerwowane && kopia != fsi &&
         cel->pisz(cel->we.ctx, (uint64_t)kopia * dysk.sektor, blok, dysk.sektor) != 0)
         return START_BLAD_ZAPIS;
     if (fsi != 0 && fsi < dysk.zarezerwowane && fsi != kopia &&
         cel->we.czytaj(cel->we.ctx, (uint64_t)fsi * dysk.sektor, blok2, dysk.sektor) == 0 &&
-        c1_c32(blok2) == 0x41615252u && c1_c32(blok2 + 484) == 0x61417272u) {
+        c1_read32(blok2) == 0x41615252u && c1_read32(blok2 + 484) == 0x61417272u) {
         memset(blok2 + 488, 0xFF, 8); /* free clusters and the next free one: unknown (any FAT driver counts again) */
         if (cel->pisz(cel->we.ctx, (uint64_t)fsi * dysk.sektor, blok2, dysk.sektor) != 0)
             return START_BLAD_ZAPIS;

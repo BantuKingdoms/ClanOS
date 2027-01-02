@@ -3,7 +3,7 @@
  * name, a result out of range). */
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_pliki_strefy.h"
 #include "c1_test_host.h"
 
@@ -49,7 +49,7 @@ static void zgloszenie(void)
     b[24] = 9, b[26] = 0;
     EXPECT(czytaj_po(1, b, n, n, &o) == -1); /* NUL in the name */
     b[26] = 'a';
-    c1_z32(b + 20, C1_PS_NR_MAKS + 1u);
+    c1_write32(b + 20, C1_PS_NR_MAKS + 1u);
     EXPECT(czytaj_po(1, b, n, n, &o) == -1); /* dotyczy out of range */
     r.nl = 0;
     EXPECT(c1_ps_zapisz(&r, 1, b, sizeof b) == 0);
@@ -59,7 +59,7 @@ static void zgloszenie(void)
     EXPECT(c1_ps_zapisz(&r, 1, b, sizeof b) == 0);
     r.nr = 1;
     n = c1_ps_zapisz(&r, 1, b, sizeof b);
-    c1_z32(b + 8, 0);
+    c1_write32(b + 8, 0);
     EXPECT(czytaj_po(1, b, n, n, &o) == -1); /* number 0 */
 }
 
@@ -74,9 +74,9 @@ static void bajty(void)
     EXPECT(czytaj_po(1, b, n, 4096, &o) == 1 && o.nr == 3 && o.dl == C1_PS_DANE_MAKS &&
            memcmp(o.dane, dane, o.dl) == 0);
     EXPECT(czytaj_po(1, b, n - 1, 4096, &o) == 0); /* not whole yet */
-    c1_z32(b + 4, 4 + C1_PS_DANE_MAKS + 1);
+    c1_write32(b + 4, 4 + C1_PS_DANE_MAKS + 1);
     EXPECT(czytaj_po(1, b, n, n, &o) == -1); /* too long */
-    c1_z32(b + 4, 4);
+    c1_write32(b + 4, 4);
     EXPECT(czytaj_po(1, b, 12, 12, &o) == -1); /* no bytes */
     r.dl = 0;
     EXPECT(c1_ps_zapisz(&r, 1, b, sizeof b) == 0);
@@ -89,7 +89,7 @@ static void od_c1(void)
     struct c1_ps_ramka r = { .typ = C1_PS_WYNIK, .nr = 9, .wynik = C1_PS_W_MIEJSCE }, o;
     size_t n = c1_ps_zapisz(&r, 0, b, sizeof b), n2;
     EXPECT(n == 16 && czytaj_po(0, b, n, 1, &o) == 1 && o.nr == 9 && o.wynik == C1_PS_W_MIEJSCE);
-    c1_z32(b + 12, C1_PS_W_MAKS + 1);
+    c1_write32(b + 12, C1_PS_W_MAKS + 1);
     EXPECT(czytaj_po(0, b, n, n, &o) == -1);
     r.wynik = C1_PS_W_MAKS + 1;
     EXPECT(c1_ps_zapisz(&r, 0, b, sizeof b) == 0);
@@ -105,7 +105,7 @@ static void od_c1(void)
         EXPECT(c1_ps_czytaj(&c, b, n + n2, &u, &o) == 1 && u == n && o.typ == C1_PS_WYSLIJ);
         EXPECT(c1_ps_czytaj(&c, b + u, n + n2 - u, &u2, &o) == 1 && u2 == n2 && o.typ == C1_PS_WYNIK);
     }
-    c1_z16(b, 9);
+    c1_write16(b, 9);
     EXPECT(czytaj_po(0, b, n, n, &o) == -1); /* unknown type */
     r = (struct c1_ps_ramka){ .typ = C1_PS_BRAK, .nr = 1 };
     EXPECT(c1_ps_zapisz(&r, 0, b, sizeof b) == 0 && c1_ps_zapisz(&r, 1, b, sizeof b) == 12);
@@ -120,9 +120,9 @@ static void do_strefy(void)
     n = c1_ps_zapisz(&r, 0, b, sizeof b);
     EXPECT(n == 8 + 17 + 5 && czytaj_po(0, b, n, 3, &o) == 1 && o.typ == C1_PS_PLIK && o.dodatek == 1 && o.rozmiar == 300 &&
            strcmp(o.nazwa, "a.pdf") == 0);
-    c1_z32(b + 20, C1_PS_TRYB_UPUSC);
+    c1_write32(b + 20, C1_PS_TRYB_UPUSC);
     EXPECT(czytaj_po(0, b, n, n, &o) == 1 && o.dodatek == C1_PS_TRYB_UPUSC); /* step 4: dropped on the window */
-    c1_z32(b + 20, C1_PS_TRYB_MAKS + 1);
+    c1_write32(b + 20, C1_PS_TRYB_MAKS + 1);
     EXPECT(czytaj_po(0, b, n, n, &o) == -1); /* tryb: C1_PS_TRYB_* only */
     r.dodatek = C1_PS_TRYB_MAKS + 1;
     EXPECT(c1_ps_zapisz(&r, 0, b, sizeof b) == 0);
@@ -132,7 +132,7 @@ static void do_strefy(void)
     r = (struct c1_ps_ramka){ .typ = C1_PS_ODEBRANY, .nr = 4, .wynik = 1 };
     n = c1_ps_zapisz(&r, 1, b, sizeof b);
     EXPECT(n == 16 && czytaj_po(1, b, n, 16, &o) == 1 && o.typ == C1_PS_ODEBRANY && o.wynik == 1);
-    c1_z32(b + 12, 2);
+    c1_write32(b + 12, 2);
     EXPECT(czytaj_po(1, b, n, n, &o) == -1); /* ODEBRANY: 0 or 1 */
     EXPECT(c1_ps_uklad(C1_PS_PLIK, 0) == C1_PS_U_NAZWA && c1_ps_uklad(C1_PS_PLIK, 1) == C1_PS_U_NR /* BRAK */ && c1_ps_uklad(11, 1) == 0 &&
            c1_ps_uklad(C1_PS_ODEBRANY, 1) == C1_PS_U_WYNIK && c1_ps_uklad(C1_PS_BAJTY, 0) == C1_PS_U_BAJTY);
@@ -147,14 +147,14 @@ static void upuszczenie(void)
     for (size_t po = 1; po <= n; po++)
         EXPECT(czytaj_po(0, b, n, po, &o) == 1 && o.typ == C1_PS_UPUSC && o.nr == 3 && o.x == 640 && o.y == 12);
     EXPECT(czytaj_po(1, b, n, n, &o) == -1); /* not from the zone */
-    c1_z32(b + 8, C1_PRZ_DO_STREFY_MAKS + 1);
+    c1_write32(b + 8, C1_PRZ_DO_STREFY_MAKS + 1);
     EXPECT(czytaj_po(0, b, n, n, &o) == -1); /* at most 8 files */
-    c1_z32(b + 8, 0);
+    c1_write32(b + 8, 0);
     EXPECT(czytaj_po(0, b, n, n, &o) == -1);
-    c1_z32(b + 8, 1);
-    c1_z32(b + 16, C1_PS_POZ_MAKS + 1);
+    c1_write32(b + 8, 1);
+    c1_write32(b + 16, C1_PS_POZ_MAKS + 1);
     EXPECT(czytaj_po(0, b, n, n, &o) == -1); /* y outside */
-    c1_z32(b + 4, 16);
+    c1_write32(b + 4, 16);
     EXPECT(czytaj_po(0, b, n, n, &o) == -1); /* its length: exactly 12 */
     r.nr = C1_PRZ_DO_STREFY_MAKS + 1;
     EXPECT(c1_ps_zapisz(&r, 0, b, sizeof b) == 0);
@@ -169,17 +169,17 @@ static void schowek(void)
     struct c1_ps_ramka r = { .typ = C1_PS_WKLEJ, .nr = 9, .x = 1u << 20, .y = 3 }, o;
     size_t n = c1_ps_zapisz(&r, 0, b, sizeof b);
     EXPECT(n == 20 && czytaj_po(0, b, n, 5, &o) == 1 && o.typ == C1_PS_WKLEJ && o.x == 1u << 20 && o.y == 3);
-    c1_z32(b + 12, (1u << 20) + 1);
+    c1_write32(b + 12, (1u << 20) + 1);
     EXPECT(czytaj_po(0, b, n, n, &o) == -1); /* past 1 MiB */
-    c1_z32(b + 12, 0);
+    c1_write32(b + 12, 0);
     EXPECT(czytaj_po(0, b, n, n, &o) == -1); /* empty */
-    c1_z32(b + 12, 5);
-    c1_z32(b + 16, C1_STREFY_MAKS + 1);
+    c1_write32(b + 12, 5);
+    c1_write32(b + 16, C1_STREFY_MAKS + 1);
     EXPECT(czytaj_po(0, b, n, n, &o) == -1); /* no such zone */
     r = (struct c1_ps_ramka){ .typ = C1_PS_KOPIA, .nr = 2, .x = 7 };
     n = c1_ps_zapisz(&r, 1, b, sizeof b);
     EXPECT(n == 20 && czytaj_po(1, b, n, 20, &o) == 1 && o.typ == C1_PS_KOPIA && o.x == 7);
-    c1_z32(b + 16, 1);
+    c1_write32(b + 16, 1);
     EXPECT(czytaj_po(1, b, n, n, &o) == -1); /* the zone does not say where it was copied */
     r.x = 0;
     EXPECT(c1_ps_zapisz(&r, 1, b, sizeof b) == 0);
@@ -203,29 +203,29 @@ static void okno_plikow(void)
     n = c1_ps_zapisz(&r, 1, b, sizeof b);
     EXPECT(n == 8 + 17 + 5 && czytaj_po(1, b, n, 4, &o) == 1 && o.typ == C1_PS_OKNO && o.nr == 5 &&
            o.dodatek == C1_OKNO_ZAPISZ && strcmp(o.nazwa, "a.odt") == 0);
-    c1_z32(b + 20, C1_OKNO_OTWORZ);
+    c1_write32(b + 20, C1_OKNO_OTWORZ);
     EXPECT(czytaj_po(1, b, n, n, &o) == -1); /* to open: no name */
-    c1_z32(b + 20, C1_OKNO_ZAPISZ + 1);
+    c1_write32(b + 20, C1_OKNO_ZAPISZ + 1);
     EXPECT(czytaj_po(1, b, n, n, &o) == -1);
-    c1_z32(b + 20, C1_OKNO_ZAPISZ);
-    c1_z64(b + 12, 1);
+    c1_write32(b + 20, C1_OKNO_ZAPISZ);
+    c1_write64(b + 12, 1);
     EXPECT(czytaj_po(1, b, n, n, &o) == -1); /* a size */
     r.nl = 0;
     EXPECT(c1_ps_zapisz(&r, 1, b, sizeof b) == 0);
     r.dodatek = C1_OKNO_OTWORZ;
     n = c1_ps_zapisz(&r, 1, b, sizeof b);
     EXPECT(n == 8 + 17 && czytaj_po(1, b, n, 1, &o) == 1 && o.dodatek == C1_OKNO_OTWORZ && o.nl == 0 && o.nazwa[0] == '\0');
-    c1_z16(b, C1_PS_ZGLOS);
+    c1_write16(b, C1_PS_ZGLOS);
     EXPECT(czytaj_po(1, b, n, n, &o) == -1); /* a file told without a name */
     r = (struct c1_ps_ramka){ .typ = C1_PS_MIEJSCE, .nr = 7, .nl = 1, .nazwa = "a" };
     n = c1_ps_zapisz(&r, 0, b, sizeof b);
     EXPECT(n == 8 + 17 + 1 && czytaj_po(0, b, n, n, &o) == 1 && o.typ == C1_PS_MIEJSCE && o.nr == 7);
-    c1_z32(b + 20, 1);
+    c1_write32(b + 20, 1);
     EXPECT(czytaj_po(0, b, n, n, &o) == -1);
     r = (struct c1_ps_ramka){ .typ = C1_PS_OKNO_KONIEC, .nr = 5, .wynik = C1_OKNO_ODMOWA };
     n = c1_ps_zapisz(&r, 0, b, sizeof b);
     EXPECT(n == 16 && czytaj_po(0, b, n, n, &o) == 1 && o.wynik == C1_OKNO_ODMOWA);
-    c1_z32(b + 12, C1_OKNO_MIEJSCE);
+    c1_write32(b + 12, C1_OKNO_MIEJSCE);
     EXPECT(czytaj_po(0, b, n, n, &o) == -1);
 }
 
@@ -242,7 +242,7 @@ static void powiadomienie(void)
     r = (struct c1_ps_ramka){ .typ = C1_PS_POWIAD_ODP, .nr = 5, .wynik = C1_POWIAD_KLIK };
     n = c1_ps_zapisz(&r, 0, b, sizeof b);
     EXPECT(n == 16 && czytaj_po(0, b, n, 5, &o) == 1 && o.typ == C1_PS_POWIAD_ODP && o.wynik == C1_POWIAD_KLIK);
-    c1_z32(b + 12, C1_POWIAD_KLIK + 1);
+    c1_write32(b + 12, C1_POWIAD_KLIK + 1);
     EXPECT(czytaj_po(0, b, n, n, &o) == -1);
 }
 

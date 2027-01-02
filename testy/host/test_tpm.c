@@ -5,7 +5,7 @@
  * kept until the owner decides, the least recent vault leaving. */
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_test_host.h"
 #include "c1_tpm.h"
 
@@ -144,13 +144,13 @@ static void rekord(void)
     r.generacja = 3;
     EXPECT(c1_tpm_zapamietaj(&r, A, 100, 0) == 1);
     c1_tpm_rekord_zbuduj(&r, b);
-    EXPECT(memcmp(b, "K1T1", 4) == 0 && c1_c32(b + 4) == 3 && memcmp(b + 16, A, 8) == 0 && c1_c64(b + 24) == 100);
+    EXPECT(memcmp(b, "K1T1", 4) == 0 && c1_read32(b + 4) == 3 && memcmp(b + 16, A, 8) == 0 && c1_read64(b + 24) == 100);
     EXPECT(c1_tpm_rekord_czytaj(b, &s) == 0 && s.generacja == 3 && s.dane[0].gen == 100);
     c1_tpm_rekord_zbuduj(&s, c);
     EXPECT(memcmp(b, c, sizeof b) == 0);
     memcpy(c, b, sizeof b), c[3] = '2';
     EXPECT(c1_tpm_rekord_czytaj(c, &s) != 0);
-    memcpy(c, b, sizeof b), c1_z32(c + 4, C1_GEN_MAKS + 1);
+    memcpy(c, b, sizeof b), c1_write32(c + 4, C1_GEN_MAKS + 1);
     EXPECT(c1_tpm_rekord_czytaj(c, &s) != 0);
     memcpy(c, b, sizeof b), c[9] = 1;
     EXPECT(c1_tpm_rekord_czytaj(c, &s) != 0);

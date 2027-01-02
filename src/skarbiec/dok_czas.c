@@ -5,7 +5,7 @@
  * put in Kosz) is never earlier than that bound, and Kosz deletes nothing for good while the clock is behind it.
  * Part of skarbiec (dok_wew.h). */
 #include "dok_wew.h"
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "skarbiec.h"
 
 #ifndef C1_CZAS_BUDOWY
@@ -22,8 +22,8 @@ void dok_czas_wczytaj(void)
     uint8_t b[8];
     uint32_t dl;
     widziany = zapisany = 0;
-    if (ob_czytaj(WL, OBIEKT, b, sizeof b, &dl) == C1_MAG_OK && dl == sizeof b && (int64_t)c1_c64(b) > 0)
-        widziany = zapisany = (int64_t)c1_c64(b);
+    if (ob_czytaj(WL, OBIEKT, b, sizeof b, &dl) == C1_MAG_OK && dl == sizeof b && (int64_t)c1_read64(b) > 0)
+        widziany = zapisany = (int64_t)c1_read64(b);
 }
 
 int64_t dok_granica(void)
@@ -38,7 +38,7 @@ int64_t dok_czas(int64_t zegar)
         widziany = zegar;
         if (widziany - zapisany >= GODZINA) {
             uint8_t b[8];
-            c1_z64(b, (uint64_t)widziany);
+            c1_write64(b, (uint64_t)widziany);
             if (ob_zapisz(WL, OBIEKT, b, sizeof b) == C1_MAG_OK)
                 zapisany = widziany;
         }
@@ -53,7 +53,7 @@ void dok_czas_ustaw(int64_t zegar)
     if (zegar < (int64_t)C1_CZAS_BUDOWY)
         return;
     widziany = zegar;
-    c1_z64(b, (uint64_t)widziany);
+    c1_write64(b, (uint64_t)widziany);
     if (ob_zapisz(WL, OBIEKT, b, sizeof b) == C1_MAG_OK)
         zapisany = widziany;
 }

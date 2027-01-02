@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_test_host.h"
 #include "c1_wolumin.h"
 
@@ -173,9 +173,9 @@ static void ntfs(struct obraz *o)
     EXPECT(w.plik.rozmiar == 307200 && w.polozenie != znajdz("duzy.bin").polozenie && plik(&w, 0, 1u << 20) == 0 && wzor(0));
     w = znajdz("dziurawy.bin"); /* 5 GiB, almost all of it holes */
     EXPECT(w.plik.rozmiar == 5ull << 30 && plik(&w, 0, 1u << 20) == 0 && n_tresc == 1u << 20 && memcmp(tresc, "start", 5) == 0 &&
-           c1_same_zera(tresc + 5, (1u << 20) - 5));
+           c1_all_zero(tresc + 5, (1u << 20) - 5));
     EXPECT(plik(&w, (5ull << 30) - 100, 1u << 20) == 0 && n_tresc == 100 && memcmp(tresc + 95, "konec", 5) == 0 &&
-           c1_same_zera(tresc, 95));
+           c1_all_zero(tresc, 95));
     s = znajdz("Skompresowane");
     EXPECT(s.folder && folder(&s.plik) == 0 && n_spis == 1 && spis[0].plik.rozmiar == 200000);
     w = spis[0];
@@ -203,23 +203,23 @@ static void exfat_ciagly(const struct obraz *zrodlo)
     EXPECT(otworz(&o) == 0 && folder(NULL) == 0);
     w = znajdz("duzy.bin");
     s = o.d + (1u << 20) + w.polozenie + 32; /* the stream entry follows the file's */
-    k = c1_c32(s + 20);
+    k = c1_read32(s + 20);
     EXPECT(s[0] == 0xc0 && w.plik.poczatek == k);
     s[1] |= 2;
-    c1_z64(s + 8, 5000);
+    c1_write64(s + 8, 5000);
     for (uint32_t i = 0; i < 307200 / 4096; i++) /* the FAT says nothing now */
-        c1_z32(o.d + (1u << 20) + v.u.exfat.fat_od + (k + i) * 4, 0);
+        c1_write32(o.d + (1u << 20) + v.u.exfat.fat_od + (k + i) * 4, 0);
     for (uint32_t i = 0; i < 307200; i++)
         o.d[(1u << 20) + exfat_gdzie(&v.u.exfat, k) + i] = (uint8_t)(i % 251 * 31 + 7) % 251;
     EXPECT(otworz(&o) == 0 && folder(NULL) == 0);
     w = znajdz("duzy.bin");
-    EXPECT(w.plik.ciagly && plik(&w, 0, 1u << 20) == 0 && n_tresc == 307200 && c1_same_zera(tresc + 5000, 307200 - 5000));
+    EXPECT(w.plik.ciagly && plik(&w, 0, 1u << 20) == 0 && n_tresc == 307200 && c1_all_zero(tresc + 5000, 307200 - 5000));
     n_tresc = 5000;
     for (uint32_t i = 0; i < 5000; i++)
         tresc[i] = tresc[i] == (uint8_t)(i % 251 * 31 + 7) % 251 ? 1 : 0;
     EXPECT(tresc[0] && tresc[4999] && memchr(tresc, 0, 5000) == NULL);
-    EXPECT(plik(&w, 4999, 10) == 0 && n_tresc == 10 && tresc[0] != 0 && c1_same_zera(tresc + 1, 9));
-    c1_z32(s + 20, v.u.exfat.klastrow); /* the last clusters: the file ends beyond the volume */
+    EXPECT(plik(&w, 4999, 10) == 0 && n_tresc == 10 && tresc[0] != 0 && c1_all_zero(tresc + 1, 9));
+    c1_write32(s + 20, v.u.exfat.klastrow); /* the last clusters: the file ends beyond the volume */
     EXPECT(otworz(&o) == 0 && folder(NULL) == 0);
     w = znajdz("duzy.bin");
     EXPECT(plik(&w, 100000, 10) == NOSNIK_BLAD_USZKODZONY);

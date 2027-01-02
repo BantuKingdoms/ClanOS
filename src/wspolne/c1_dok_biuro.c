@@ -2,7 +2,7 @@
  * OLE2) and the older binary formats. Everything LibreOffice of the Sklep opens gets a type here or in c1_dok_tekst.c;
  * a format without a type of its own is "Dokument", "Arkusz", "Prezentacja" or "Rysunek". Untrusted bytes: nothing is
  * read past `n` (fuzz_dokument.c). See c1_dok_rozp.h. */
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_dok_rozp.h"
 #include "c1_dokument.h"
 
@@ -27,9 +27,9 @@ static int z_rodzajem(const uint8_t *p, size_t n)
                     { "application/x-vnd.corel.", C1_TYP_RYSUNEK },
                     { "application/epub+zip", C1_TYP_EPUB } };
     size_t dl;
-    if (n < ZIP_NAGLOWEK || c1_c16(p + 26) != 8 || !c1_zaczyna(p + ZIP_NAGLOWEK, n - ZIP_NAGLOWEK, "mimetype"))
+    if (n < ZIP_NAGLOWEK || c1_read16(p + 26) != 8 || !c1_zaczyna(p + ZIP_NAGLOWEK, n - ZIP_NAGLOWEK, "mimetype"))
         return 0;
-    dl = ZIP_NAGLOWEK + 8 + (size_t)c1_c16(p + 28);
+    dl = ZIP_NAGLOWEK + 8 + (size_t)c1_read16(p + 28);
     for (size_t i = 0; n > dl && i < sizeof rodzaje / sizeof rodzaje[0]; i++)
         if (c1_zaczyna(p + dl, n - dl, rodzaje[i].rodzaj))
             return rodzaje[i].typ;
@@ -140,7 +140,7 @@ static size_t ole_sektor(const struct ole *o, uint32_t nr)
 static void ole_katalog(struct ole *o)
 {
     size_t w_sektorze = o->sektor / 4;
-    uint32_t nr = c1_c32(o->p + 48);
+    uint32_t nr = c1_read32(o->p + 48);
     o->n_katalog = 0;
     while (o->n_katalog < OLE_SEKTOROW) {
         size_t miejsce = ole_sektor(o, nr), tablica;
@@ -149,10 +149,10 @@ static void ole_katalog(struct ole *o)
         o->katalog[o->n_katalog++] = miejsce;
         if (nr / w_sektorze >= 109)
             return;
-        tablica = ole_sektor(o, c1_c32(o->p + 76 + 4 * (nr / w_sektorze)));
+        tablica = ole_sektor(o, c1_read32(o->p + 76 + 4 * (nr / w_sektorze)));
         if (tablica == 0)
             return;
-        nr = c1_c32(o->p + tablica + 4 * (nr % w_sektorze));
+        nr = c1_read32(o->p + tablica + 4 * (nr % w_sektorze));
     }
 }
 
@@ -189,7 +189,7 @@ static int ole_korzen(const struct ole *o)
     int na_stosie = 0;
     if (w == NULL)
         return 0;
-    stos[na_stosie++] = c1_c32(w + 76);
+    stos[na_stosie++] = c1_read32(w + 76);
     for (int krok = 0; na_stosie > 0 && krok < 256; krok++) { /* a tree that goes round ends here */
         w = ole_wpis(o, stos[--na_stosie]);
         if (w == NULL)
@@ -198,8 +198,8 @@ static int ole_korzen(const struct ole *o)
             if (ole_nazwa(w, strumienie[s].strumien))
                 return strumienie[s].typ;
         if (na_stosie + 2 <= (int)(sizeof stos / sizeof stos[0])) {
-            stos[na_stosie++] = c1_c32(w + 68);
-            stos[na_stosie++] = c1_c32(w + 72);
+            stos[na_stosie++] = c1_read32(w + 68);
+            stos[na_stosie++] = c1_read32(w + 72);
         }
     }
     return 0;
@@ -209,9 +209,9 @@ int c1_dok_ole(const uint8_t *p, size_t n)
 {
     struct ole o = { p, n, 0, { 0 }, 0 };
     int typ;
-    if (n < 512 || (c1_c16(p + 30) != 9 && c1_c16(p + 30) != 12))
+    if (n < 512 || (c1_read16(p + 30) != 9 && c1_read16(p + 30) != 12))
         return 0;
-    o.sektor = (size_t)1 << c1_c16(p + 30);
+    o.sektor = (size_t)1 << c1_read16(p + 30);
     ole_katalog(&o);
     if ((typ = ole_korzen(&o)) != 0)
         return typ;
@@ -234,9 +234,9 @@ static int dbase(const uint8_t *p, size_t n)
     static const uint8_t wersje[] = { 0x03, 0x30, 0x31, 0x83, 0x8b, 0xf5 };
     size_t naglowek, koniec;
     if (n < 66 || memchr(wersje, p[0], sizeof wersje) == NULL || p[2] < 1 || p[2] > 12 || p[3] < 1 || p[3] > 31 ||
-        c1_c16(p + 10) < 2)
+        c1_read16(p + 10) < 2)
         return 0;
-    naglowek = c1_c16(p + 8);
+    naglowek = c1_read16(p + 8);
     koniec = p[0] == 0x30 || p[0] == 0x31 ? naglowek - 263 : naglowek;
     if (naglowek < 65 || koniec > naglowek || koniec % 32 != 1 || koniec < 65)
         return 0;

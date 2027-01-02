@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 
 /* One row per plan (ADR 0096). OSZCZEDNY keeps schedutil: the governor "powersave" pins a processor without HWP to its
  * lowest clock, so the same work takes longer with the screen and memory on. */
@@ -142,8 +142,8 @@ int c1_energia_zapis_koduj(uint8_t out[C1_ENERGIA_ZAPIS_BAJTY], int plan, int gp
     if (out == NULL || plan < 0 || plan > C1_PLAN_MAKS || gpu_sen < 0 || gpu_sen > C1_GPU_SEN_MAKS)
         return -1;
     memcpy(out, "K1E1", 4);
-    c1_z32(out + 4, (uint32_t)plan);
-    c1_z32(out + 8, (uint32_t)gpu_sen);
+    c1_write32(out + 4, (uint32_t)plan);
+    c1_write32(out + 8, (uint32_t)gpu_sen);
     return 0;
 }
 
@@ -152,8 +152,8 @@ int c1_energia_zapis_dekoduj(const uint8_t *b, size_t n, int *plan, int *gpu_sen
     uint32_t p, g;
     if (b == NULL || plan == NULL || gpu_sen == NULL || n != C1_ENERGIA_ZAPIS_BAJTY || memcmp(b, "K1E1", 4) != 0)
         return -1;
-    p = c1_c32(b + 4);
-    g = c1_c32(b + 8);
+    p = c1_read32(b + 4);
+    g = c1_read32(b + 8);
     if (p > C1_PLAN_MAKS || g > C1_GPU_SEN_MAKS)
         return -1;
     *plan = (int)p;

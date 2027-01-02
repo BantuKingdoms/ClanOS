@@ -12,7 +12,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_jezyk.h"
 #include "c1_kanal.h"
 #include "c1_liczba.h"
@@ -152,14 +152,14 @@ static int prosba(int typ, int32_t w_kolejce, uint64_t ostatni, const char *nazw
     if (z.poziom + s > C1_PEN_GLEBOKOSC)
         return -1;
     for (; n < z.poziom; n++)
-        c1_z64(b + 8 * n, z.droga[n]);
+        c1_write64(b + 8 * n, z.droga[n]);
     while (s > 0)
-        c1_z64(b + 8 * n++, srodek[--s]);
+        c1_write64(b + 8 * n++, srodek[--s]);
     if (ostatni != 0)
-        c1_z64(b + 8 * n++, ostatni);
+        c1_write64(b + 8 * n++, ostatni);
     dl = 8 * (size_t)n;
     if (nl > 0) {
-        c1_z64(b + dl, (uint64_t)czas);
+        c1_write64(b + dl, (uint64_t)czas);
         memcpy(b + dl + 8, nazwa, nl);
         dl += 8 + nl;
     }

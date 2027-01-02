@@ -1,6 +1,6 @@
 /* C1 — battery history of earlier boots. See c1_bat_arch.h. */
 #include "c1_bat_arch.h"
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 
 #include <string.h>
 
@@ -17,7 +17,7 @@ int c1_bat_arch_czytaj(const void *buf, size_t n, struct c1_bat_arch *a)
     memset(a, 0, sizeof *a);
     if (b == NULL || n < 8 || memcmp(b, "K1B2", 4) != 0 || b[6] != 0 || b[7] != 0)
         return -1;
-    ile = c1_c16(b + 4);
+    ile = c1_read16(b + 4);
     if (ile > C1_BAT_ARCH_SESJE)
         return -1;
     for (i = 0; i < ile; i++) {
@@ -25,9 +25,9 @@ int c1_bat_arch_czytaj(const void *buf, size_t n, struct c1_bat_arch *a)
         uint16_t j;
         if (n - off < 8)
             goto zle;
-        s->start_min = c1_c32(b + off);
-        s->interwal = c1_c16(b + off + 4);
-        s->n = c1_c16(b + off + 6);
+        s->start_min = c1_read32(b + off);
+        s->interwal = c1_read16(b + off + 4);
+        s->n = c1_read16(b + off + 6);
         off += 8;
         if (s->interwal < 1 || s->n < 1 || n - off < s->n || a->probek + s->n > C1_BAT_ARCH_PROBKI ||
             (i > 0 && s->start_min < a->s[i - 1].start_min))
@@ -72,12 +72,12 @@ size_t c1_bat_arch_zapisz(const struct c1_bat_arch *a, const struct c1_bat_sesja
     if (maks < 8 + (size_t)(n - od) * 8 + (size_t)suma)
         return 0;
     memcpy(buf, "K1B2", 4);
-    c1_z16(buf + 4, (uint16_t)(n - od));
+    c1_write16(buf + 4, (uint16_t)(n - od));
     buf[6] = buf[7] = 0;
     for (i = od; i < n; i++) {
-        c1_z32(buf + off, lista[i]->start_min);
-        c1_z16(buf + off + 4, lista[i]->interwal);
-        c1_z16(buf + off + 6, lista[i]->n);
+        c1_write32(buf + off, lista[i]->start_min);
+        c1_write16(buf + off + 4, lista[i]->interwal);
+        c1_write16(buf + off + 6, lista[i]->n);
         memcpy(buf + off + 8, dane[i], lista[i]->n);
         off += 8 + lista[i]->n;
     }

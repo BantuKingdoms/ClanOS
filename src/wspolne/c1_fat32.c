@@ -1,6 +1,6 @@
 /* C1 — the FAT32 file system of a C1-EFI partition read as a tree (see c1_fat32.h). */
 #include "c1_fat32.h"
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 
 #include <string.h>
 
@@ -35,15 +35,15 @@ int c1_fat32_otworz(struct c1_fat32 *f, const struct c1_fat32_we *we)
     f->we = *we;
     if (czytaj(f, 0, b, sizeof b) != 0 || b[510] != 0x55 || b[511] != 0xAA)
         return -1;
-    f->sektor = c1_c16(b + 11);
+    f->sektor = c1_read16(b + 11);
     f->n_fat = b[16];
-    f->zarezerwowane = c1_c16(b + 14);
-    sektorow = c1_c16(b + 19) != 0 ? c1_c16(b + 19) : c1_c32(b + 32);
-    fat_sektorow = c1_c32(b + 36);
+    f->zarezerwowane = c1_read16(b + 14);
+    sektorow = c1_read16(b + 19) != 0 ? c1_read16(b + 19) : c1_read32(b + 32);
+    fat_sektorow = c1_read32(b + 36);
     if (f->sektor < 512 || f->sektor > 4096 || !potega2(f->sektor) || !potega2(b[13]) ||
         (uint32_t)b[13] * f->sektor > C1_FAT32_KLASTER_MAKS || f->zarezerwowane == 0 || (f->n_fat != 1 && f->n_fat != 2) ||
-        c1_c16(b + 17) != 0 || c1_c16(b + 22) != 0 || fat_sektorow == 0 || (c1_c16(b + 40) & 0x80) != 0 ||
-        c1_c16(b + 42) != 0)
+        c1_read16(b + 17) != 0 || c1_read16(b + 22) != 0 || fat_sektorow == 0 || (c1_read16(b + 40) & 0x80) != 0 ||
+        c1_read16(b + 42) != 0)
         return -1; /* not FAT32 (root entries, a 16-bit FAT size), or the FAT not mirrored */
     f->klaster = (uint32_t)b[13] * f->sektor;
     if ((uint64_t)sektorow * f->sektor > we->rozmiar ||
@@ -54,7 +54,7 @@ int c1_fat32_otworz(struct c1_fat32 *f, const struct c1_fat32_we *we)
     f->dane_od = f->fat_od + f->n_fat * f->fat_bajty;
     dane = sektorow - f->zarezerwowane - f->n_fat * fat_sektorow;
     f->klastrow = dane / b[13];
-    f->korzen = c1_c32(b + 44) & C1_FAT32_KONIEC;
+    f->korzen = c1_read32(b + 44) & C1_FAT32_KONIEC;
     if (f->klastrow == 0 || f->klastrow > C1_FAT32_KLASTRY || f->fat_bajty < 4ull * (f->klastrow + 2) ||
         f->korzen < 2 || f->korzen > f->klastrow + 1)
         return -1;
@@ -84,7 +84,7 @@ int c1_fat32_nastepny(struct c1_fat32 *f, uint32_t k, uint32_t *nast)
         f->bufor_od = blok;
         f->bufor_jest = 1;
     }
-    v = c1_c32(f->bufor + (od - blok)) & C1_FAT32_KONIEC;
+    v = c1_read32(f->bufor + (od - blok)) & C1_FAT32_KONIEC;
     if (v >= 0x0FFFFFF8u) {
         *nast = 0;
         return 0;
@@ -118,8 +118,8 @@ static int dodaj(struct c1_fat32 *f, struct c1_fat32_drzewo *d, const uint8_t *e
     if (d->n == C1_FAT32_WEZLY)
         return -1;
     w = &d->w[d->n];
-    w->pierwszy = (uint32_t)c1_c16(e + 20) << 16 | c1_c16(e + 26);
-    w->rozmiar = c1_c32(e + 28);
+    w->pierwszy = (uint32_t)c1_read16(e + 20) << 16 | c1_read16(e + 26);
+    w->rozmiar = c1_read32(e + 28);
     w->rodzic = (uint16_t)rodzic;
     w->folder = (e[11] & ATR_FOLDER) != 0;
     if (w->folder) {
@@ -231,10 +231,10 @@ int c1_fat32_skrot(struct c1_fat32 *f, const struct c1_fat32_drzewo *d, const ui
         for (j = 0; j < n_bez && !w->folder && w->pierwszy != 0; j++)
             if (c1_fat32_klaster_od(f, w->pierwszy) == bez[j])
                 pominiety = j;
-        c1_z16(naglowek, w->rodzic);
+        c1_write16(naglowek, w->rodzic);
         naglowek[2] = w->folder;
         naglowek[3] = pominiety >= 0;
-        c1_z32(naglowek + 4, w->rozmiar);
+        c1_write32(naglowek + 4, w->rozmiar);
         crypto_blake2b_update(&ctx, naglowek, sizeof naglowek);
         if (pominiety >= 0) {
             if (znalezione[pominiety]++ != 0 || !w_jednym(f, w))

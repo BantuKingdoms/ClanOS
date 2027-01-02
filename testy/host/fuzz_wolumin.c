@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_wolumin.h"
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
@@ -62,8 +62,8 @@ static int do_folderow(void *ctx, const struct c1_wol_wpis *w)
 static void calosc(uint8_t *b, const char znak[4])
 {
     memcpy(b, znak, 4);
-    c1_z16(b + 4, 48);
-    c1_z16(b + 6, 3);
+    c1_write16(b + 4, 48);
+    c1_write16(b + 6, 3);
     memcpy(b + 510, b + 48, 2);
     memcpy(b + 1022, b + 48, 2);
 }
@@ -72,23 +72,23 @@ static void rekordy(void)
 {
     uint8_t *m = dane + 1024, *a = m + 56;
     uint32_t ile = (uint32_t)(rozmiar / 1024 / 2); /* half of the stick: records, the other half: blocks of folders */
-    c1_z16(m + 20, 56);
-    c1_z16(m + 22, 1);
+    c1_write16(m + 20, 56);
+    c1_write16(m + 22, 1);
     memset(a, 0, 80);
-    c1_z32(a, 0x80); /* $MFT: $DATA, one run of clusters from the second on */
-    c1_z32(a + 4, 72);
+    c1_write32(a, 0x80); /* $MFT: $DATA, one run of clusters from the second on */
+    c1_write32(a + 4, 72);
     a[8] = 1;
-    c1_z64(a + 24, ile * 2 - 1);
-    c1_z16(a + 32, 64);
-    c1_z64(a + 48, ile * 1024ull);
-    c1_z64(a + 56, ile * 1024ull);
+    c1_write64(a + 24, ile * 2 - 1);
+    c1_write16(a + 32, 64);
+    c1_write64(a + 48, ile * 1024ull);
+    c1_write64(a + 56, ile * 1024ull);
     a[64] = 0x12;
-    c1_z16(a + 65, (uint16_t)(ile * 2));
+    c1_write16(a + 65, (uint16_t)(ile * 2));
     a[67] = 2;
-    c1_z32(a + 72, 0xffffffffu);
+    c1_write32(a + 72, 0xffffffffu);
     calosc(m, "FILE");
     for (uint32_t i = 1; i < ile; i++) {
-        c1_z16(m + i * 1024 + 20, 56);
+        c1_write16(m + i * 1024 + 20, 56);
         m[i * 1024 + 22] |= 1;
         calosc(m + i * 1024, "FILE");
     }
@@ -108,19 +108,19 @@ static void sektor(int co)
     b[511] = 0xaa;
     if (co == 1) {
         memcpy(b + 3, "EXFAT   ", 8);
-        c1_z32(b + 80, 24);
-        c1_z32(b + 84, 8);
-        c1_z32(b + 88, 32);
-        c1_z32(b + 92, (uint32_t)((rozmiar - 16384) / 512));
-        c1_z32(b + 96, 2);
+        c1_write32(b + 80, 24);
+        c1_write32(b + 84, 8);
+        c1_write32(b + 88, 32);
+        c1_write32(b + 92, (uint32_t)((rozmiar - 16384) / 512));
+        c1_write32(b + 96, 2);
         b[108] = 9;
         b[110] = 1;
     } else {
         memcpy(b + 3, "NTFS    ", 8);
-        c1_z16(b + 11, 512);
+        c1_write16(b + 11, 512);
         b[13] = 1;
-        c1_z64(b + 40, rozmiar / 512);
-        c1_z64(b + 48, 2);
+        c1_write64(b + 40, rozmiar / 512);
+        c1_write64(b + 48, 2);
         b[64] = (uint8_t)-10;
         rekordy();
     }

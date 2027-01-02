@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_dokument.h"
 #include "c1_dzwiek.h"
 
@@ -17,11 +17,11 @@ void c1_muz_opis_zapisz(const struct c1_muz_opis *o, uint8_t b[C1_MUZ_OPIS_REKOR
     memcpy(b, MAGIA, 4);
     b[4] = (uint8_t)o->typ;
     b[5] = (uint8_t)o->kanaly;
-    c1_z16(b + 6, (uint16_t)o->nr);
-    c1_z16(b + 8, (uint16_t)o->rok);
+    c1_write16(b + 6, (uint16_t)o->nr);
+    c1_write16(b + 8, (uint16_t)o->rok);
     b[10] = (uint8_t)o->bity;
-    c1_z32(b + 12, o->ms);
-    c1_z32(b + 16, o->czestotliwosc);
+    c1_write32(b + 12, o->ms);
+    c1_write32(b + 16, o->czestotliwosc);
     memcpy(b + 24, o->tytul, strnlen(o->tytul, C1_MUZ_TEKST - 1));
     memcpy(b + 24 + C1_MUZ_TEKST, o->wykonawca, strnlen(o->wykonawca, C1_MUZ_TEKST - 1));
     memcpy(b + 24 + 2 * C1_MUZ_TEKST, o->album, strnlen(o->album, C1_MUZ_TEKST - 1));
@@ -65,15 +65,15 @@ int c1_muz_opis_czytaj(const uint8_t *b, size_t n, struct c1_muz_opis *o)
     struct c1_muz_opis w;
     memset(o, 0, sizeof *o);
     memset(&w, 0, sizeof w);
-    if (b == NULL || n != C1_MUZ_OPIS_REKORD || memcmp(b, MAGIA, 4) != 0 || b[11] != 0 || c1_c32(b + 20) != 0)
+    if (b == NULL || n != C1_MUZ_OPIS_REKORD || memcmp(b, MAGIA, 4) != 0 || b[11] != 0 || c1_read32(b + 20) != 0)
         return -1;
     w.typ = b[4];
     w.kanaly = b[5];
-    w.nr = c1_c16(b + 6);
-    w.rok = c1_c16(b + 8);
+    w.nr = c1_read16(b + 6);
+    w.rok = c1_read16(b + 8);
     w.bity = b[10];
-    w.ms = c1_c32(b + 12);
-    w.czestotliwosc = c1_c32(b + 16);
+    w.ms = c1_read32(b + 12);
+    w.czestotliwosc = c1_read32(b + 16);
     if (!typ_muzyki(w.typ) || w.kanaly > C1_MUZ_KANALY_MAKS || w.nr > 9999 || w.rok > 9999 ||
         (w.bity != 0 && (w.bity < 8 || w.bity > 32 || c1_typ_rodzina(w.typ) != C1_RODZINA_MUZYKA ||
                          (w.typ != C1_TYP_FLAC && w.typ != C1_TYP_WAV))) ||

@@ -5,7 +5,7 @@
 
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 
 #define ST_BEZ_SESJI 0x8001u
 #define ST_SESJE 0x8002u
@@ -158,13 +158,13 @@ int c1_tpm_rekord_czytaj(const uint8_t b[C1_TPM_REKORD], struct c1_tpm_rekord *r
 {
     int i, j;
     memset(r, 0, sizeof *r);
-    if (memcmp(b, "K1T1", 4) != 0 || c1_c32(b + 4) > C1_GEN_MAKS || !puste(b + 8, 8))
+    if (memcmp(b, "K1T1", 4) != 0 || c1_read32(b + 4) > C1_GEN_MAKS || !puste(b + 8, 8))
         return -1;
-    r->generacja = c1_c32(b + 4);
+    r->generacja = c1_read32(b + 4);
     for (i = 0; i < C1_TPM_DANE; i++) {
         const uint8_t *d = b + 16 + 16 * i;
         memcpy(r->dane[i].id, d, 8);
-        r->dane[i].gen = c1_c64(d + 8);
+        r->dane[i].gen = c1_read64(d + 8);
         if (puste(d, 8) && r->dane[i].gen != 0)
             return -1;
         for (j = 0; j < i; j++)
@@ -179,10 +179,10 @@ void c1_tpm_rekord_zbuduj(const struct c1_tpm_rekord *r, uint8_t b[C1_TPM_REKORD
     int i;
     memset(b, 0, C1_TPM_REKORD);
     memcpy(b, "K1T1", 4);
-    c1_z32(b + 4, r->generacja);
+    c1_write32(b + 4, r->generacja);
     for (i = 0; i < C1_TPM_DANE; i++) {
         memcpy(b + 16 + 16 * i, r->dane[i].id, 8);
-        c1_z64(b + 24 + 16 * i, puste(r->dane[i].id, 8) ? 0 : r->dane[i].gen);
+        c1_write64(b + 24 + 16 * i, puste(r->dane[i].id, 8) ? 0 : r->dane[i].gen);
     }
 }
 

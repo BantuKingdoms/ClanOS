@@ -1,6 +1,6 @@
 /* C1 — the manifest of a system image. See c1_manifest.h. */
 #include "c1_manifest.h"
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_uklad.h"
 
 #include <string.h>
@@ -47,12 +47,12 @@ int c1_manifest_czytaj(const uint8_t *buf, struct c1_manifest *m)
 {
     size_t i;
     memset(m, 0, sizeof *m);
-    if (memcmp(buf, "K1M1", 4) != 0 || (c1_c32(buf + 4) != C1_MANIFEST_SLOT && c1_c32(buf + 4) != C1_MANIFEST_START))
+    if (memcmp(buf, "K1M1", 4) != 0 || (c1_read32(buf + 4) != C1_MANIFEST_SLOT && c1_read32(buf + 4) != C1_MANIFEST_START))
         goto zle;
-    m->format = c1_c32(buf + 4);
-    m->wersja = c1_c32(buf + 8);
-    m->flagi = c1_c32(buf + 12);
-    m->fat_bajty = (uint64_t)c1_c32(buf + 16) | (uint64_t)c1_c32(buf + 20) << 32;
+    m->format = c1_read32(buf + 4);
+    m->wersja = c1_read32(buf + 8);
+    m->flagi = c1_read32(buf + 12);
+    m->fat_bajty = (uint64_t)c1_read32(buf + 16) | (uint64_t)c1_read32(buf + 20) << 32;
     memcpy(m->tekst, buf + 24, sizeof m->tekst);
     if (!c1_manifest_dobry(m))
         goto zle;
@@ -79,11 +79,11 @@ void c1_manifest_zbuduj(struct c1_manifest *m, const uint8_t *klucz_tajny, const
     else
         memset(m->klucz_id, 0, sizeof m->klucz_id);
     memcpy(buf, "K1M1", 4);
-    c1_z32(buf + 4, m->format);
-    c1_z32(buf + 8, m->wersja);
-    c1_z32(buf + 12, m->flagi);
-    c1_z32(buf + 16, (uint32_t)m->fat_bajty);
-    c1_z32(buf + 20, (uint32_t)(m->fat_bajty >> 32));
+    c1_write32(buf + 4, m->format);
+    c1_write32(buf + 8, m->wersja);
+    c1_write32(buf + 12, m->flagi);
+    c1_write32(buf + 16, (uint32_t)m->fat_bajty);
+    c1_write32(buf + 20, (uint32_t)(m->fat_bajty >> 32));
     memcpy(buf + 24, m->tekst, sizeof m->tekst);
     buf[24 + sizeof m->tekst - 1] = '\0';
     memcpy(buf + 48, m->skrot, 32);

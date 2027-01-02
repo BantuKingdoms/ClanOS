@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_sklep.h"
 #include "c1_sklep_podpis.h"
 #include "c1_uslugi.h"
@@ -50,7 +50,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     uint32_t i;
     if (c1_sklep_czytaj(data, size, &s) == 0) {
         if ((s.format == 1 && (s.wersja == 0 || s.n > C1_SKLEP_MAKS1)) ||
-            (s.format == 2 && (s.wersja != 0 || s.n > C1_SKLEP_MAKS || !c1_same_zera(s.baza, 32))) ||
+            (s.format == 2 && (s.wersja != 0 || s.n > C1_SKLEP_MAKS || !c1_all_zero(s.baza, 32))) ||
             (s.format != 1 && s.format != 2) || (size_t)s.dl + 64 != size || s.podpisano == 0 ||
             (s.flagi & ~C1_SKLEP_FLAGI) != 0) /* 0.22.0 (ADR 0090): known flags only */
             abort();

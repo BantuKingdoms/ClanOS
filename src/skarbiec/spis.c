@@ -3,7 +3,7 @@
  * segment. The header names that segment and how many blocks the spis takes; the segments written after it (the
  * tail) follow in order. Opening = the header → the spis → the record headers of the tail, never the data. */
 #include "magazyn_wew.h"
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 
 #include <string.h>
 
@@ -19,11 +19,11 @@ static int zapisz_kawalek(struct c1_magazyn *m, uint32_t odc, uint32_t *poz, uin
         return C1_MAG_PELNY; /* the spis does not fit in a segment (the number of objects is limited so it does) */
     memset(bufor, 0, R2_NAGL);
     t[0] = TYP_SPIS;
-    c1_z32(t + 4, dl);
-    c1_z32(p, k);
-    c1_z32(p + 4, n);
-    c1_z32(p + 8, m->n_odcinkow);
-    c1_z32(p + 12, 0);
+    c1_write32(t + 4, dl);
+    c1_write32(p, k);
+    c1_write32(p + 4, n);
+    c1_write32(p + 8, m->n_odcinkow);
+    c1_write32(p + 12, 0);
     f2_zamknij(m, odc, *poz, dl);
     if (m->d->zapisz(m->d, f2_blok(m, odc, *poz), bufor, bloki) != 0)
         return C1_MAG_IO;
@@ -36,7 +36,7 @@ static uint32_t tabela_gen(const struct c1_magazyn *m, uint32_t odc)
 {
     uint8_t *p = bufor + R2_NAGL + SPIS_NAGL;
     for (uint32_t i = 0; i < m->n_odcinkow; i++)
-        c1_z64(p + 8 * i, m->zywe_odc[i] > 0 || i == odc ? m->gen_odc[i] : 0);
+        c1_write64(p + 8 * i, m->zywe_odc[i] > 0 || i == odc ? m->gen_odc[i] : 0);
     return SPIS_NAGL + 8 * m->n_odcinkow;
 }
 
@@ -59,9 +59,9 @@ int f2_zapisz_spis(struct c1_magazyn *m, uint32_t odc)
         e[1] = (uint8_t)(w->wlasciciel >> 8);
         e[2] = (uint8_t)nl;
         e[3] = 0;
-        c1_z32(e + 4, f2_odcinek(m, w->blok));
-        c1_z32(e + 8, f2_pozycja(m, w->blok));
-        c1_z32(e + 12, w->dlugosc);
+        c1_write32(e + 4, f2_odcinek(m, w->blok));
+        c1_write32(e + 8, f2_pozycja(m, w->blok));
+        c1_write32(e + 12, w->dlugosc);
         memcpy(e + SPIS_WPIS, w->nazwa, nl);
         dl += SPIS_WPIS + nl;
         n++;
@@ -90,7 +90,7 @@ static int czytaj_tabele(struct c1_magazyn *m, const uint8_t *p, uint32_t dl, ui
     if (n < 4 || n > m->n_odcinkow || odc0 >= n || dl < SPIS_NAGL + 8ull * n)
         return C1_MAG_USZKODZONY;
     for (uint32_t i = 0; i < n; i++) {
-        uint64_t g = c1_c64(p + SPIS_NAGL + 8 * i);
+        uint64_t g = c1_read64(p + SPIS_NAGL + 8 * i);
         if (g > m->licznik_gen || (i == odc0 && g != m->ogon[0].gen))
             return C1_MAG_USZKODZONY;
         m->gen_odc[i] = g;
@@ -108,9 +108,9 @@ static int czytaj_wpis_spisu(struct c1_magazyn *m, const uint8_t *p, uint32_t dl
     if (dl - *off < SPIS_WPIS)
         return C1_MAG_USZKODZONY;
     nl = e[2];
-    odc = c1_c32(e + 4);
-    poz = c1_c32(e + 8);
-    dlugosc = c1_c32(e + 12);
+    odc = c1_read32(e + 4);
+    poz = c1_read32(e + 8);
+    dlugosc = c1_read32(e + 12);
     if (nl == 0 || nl >= C1_MAG_NAZWA || e[3] != 0 || dl - *off - SPIS_WPIS < nl || odc >= m->n_odcinkow ||
         odc == m->ogon[0].odcinek || m->gen_odc[odc] == 0 || dlugosc > C1_MAG_MAKS_DANYCH ||
         (uint64_t)poz + f2_bloki(dlugosc) > m->odcinek)
@@ -137,11 +137,11 @@ static int czytaj_spis(struct c1_magazyn *m)
         if (r != C1_MAG_OK)
             return r;
         if (k == 0)
-            n_spisu = t.dl >= SPIS_NAGL ? c1_c32(p + 8) : 0; /* segments when the spis was written (c1_mag_powieksz) */
-        if (t.typ != TYP_SPIS || t.dl < SPIS_NAGL || c1_c32(p) != k || c1_c32(p + 8) != n_spisu ||
-            c1_c32(p + 12) != 0)
+            n_spisu = t.dl >= SPIS_NAGL ? c1_read32(p + 8) : 0; /* segments when the spis was written (c1_mag_powieksz) */
+        if (t.typ != TYP_SPIS || t.dl < SPIS_NAGL || c1_read32(p) != k || c1_read32(p + 8) != n_spisu ||
+            c1_read32(p + 12) != 0)
             return C1_MAG_USZKODZONY;
-        n = c1_c32(p + 4);
+        n = c1_read32(p + 4);
         if (k == 0 && (r = czytaj_tabele(m, p, t.dl, n_spisu, &off)) != C1_MAG_OK)
             return r;
         for (uint32_t e = 0; e < n; e++)

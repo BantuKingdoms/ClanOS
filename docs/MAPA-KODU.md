@@ -474,7 +474,7 @@ Tabele, formaty i ich sprawdzanie. Prawie wszystko tu jest czyste i ma test na h
 | `c1_dzwiek.c`, `c1_dzw_tor.c`, `c1_przelicz.c`, `c1_korektor.c`, `c1_mikrofon.c`, `c1_muzyka.c` | klienci, pierścienie i częstotliwości; tor dźwięku; zmiana częstotliwości; korektor; mikrofon; opis utworu |
 | `c1_przestrzen.c`, `c1_prz_licz.c`, `c1_prz_proba.c` | Clan Spatial Audio: sceny, liczenie, „Posłuchaj” |
 
-Same nagłówki: `c1_bajty.h` (liczby w bajtach), `c1_dekoder.h`, `c1_ikony.h`, `c1_inst_teksty.h`, `c1_io.h`, `c1_maszyna.h` (czy to maszyna wirtualna),
+Same nagłówki: `c1_bytes.h` (liczby w bajtach), `c1_dekoder.h`, `c1_ikony.h`, `c1_inst_teksty.h`, `c1_io.h`, `c1_maszyna.h` (czy to maszyna wirtualna),
 `c1_siec_pomiar.h`, `c1_teraz.h`, `c1_wydania.h` (skąd wydania), `c1_wymaz.h` (wymazanie sekretu).
 
 ## `src/zewnetrzne/`

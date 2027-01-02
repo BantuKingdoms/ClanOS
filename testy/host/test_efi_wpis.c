@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_efi_wpis.h"
 #include "c1_test_host.h"
 
@@ -42,20 +42,20 @@ static size_t obcy(uint8_t *b)
     static const char opis[] = "Windows Boot Manager", plik[] = "\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
     size_t n = 6, i, sc;
     uint8_t *s;
-    c1_z32(b, 1);
+    c1_write32(b, 1);
     for (i = 0; i < sizeof opis; i++, n += 2)
-        c1_z16(b + n, (uint16_t)opis[i]);
+        c1_write16(b + n, (uint16_t)opis[i]);
     s = b + n;
     memset(s, 0, 42);
-    s[0] = 4, s[1] = 1, c1_z16(s + 2, 42), c1_z32(s + 4, 1), c1_z64(s + 8, 2048), c1_z64(s + 16, 204800);
+    s[0] = 4, s[1] = 1, c1_write16(s + 2, 42), c1_write32(s + 4, 1), c1_write64(s + 8, 2048), c1_write64(s + 16, 204800);
     memset(s + 24, 0xab, 16), s[40] = 2, s[41] = 2;
-    s[42] = 4, s[43] = 4, c1_z16(s + 44, (uint16_t)(4 + 2 * sizeof plik));
+    s[42] = 4, s[43] = 4, c1_write16(s + 44, (uint16_t)(4 + 2 * sizeof plik));
     for (i = 0; i < sizeof plik; i++)
-        c1_z16(s + 46 + 2 * i, (uint16_t)plik[i]);
+        c1_write16(s + 46 + 2 * i, (uint16_t)plik[i]);
     sc = 42 + 4 + 2 * sizeof plik;
-    s[sc] = 0x7f, s[sc + 1] = 0xff, c1_z16(s + sc + 2, 4);
+    s[sc] = 0x7f, s[sc + 1] = 0xff, c1_write16(s + sc + 2, 4);
     sc += 4;
-    c1_z16(b + 4, (uint16_t)sc);
+    c1_write16(b + 4, (uint16_t)sc);
     memcpy(s + sc, "WINDOWS", 8); /* optional data after the path (Windows puts a BCD object there) */
     return n + sc + 8;
 }
@@ -70,13 +70,13 @@ static void budowa(const char *katalog)
     n = c1_efi_wpis_zbuduj(b, sizeof b, &p);
     /* 4 attributes + 2 path length + "Clan C1\0" 16 + HD 42 + File 4+2*22 + End 4 */
     EXPECT(n == 6 + 16 + 42 + 48 + 4);
-    EXPECT(c1_c32(b) == 1 && c1_c16(b + 4) == 42 + 48 + 4);
+    EXPECT(c1_read32(b) == 1 && c1_read16(b + 4) == 42 + 48 + 4);
     EXPECT(memcmp(b + 6, "C\0l\0a\0n\0 \0C\0" "1\0\0\0", 16) == 0);
-    EXPECT(b[22] == 4 && b[23] == 1 && c1_c16(b + 24) == 42 && c1_c32(b + 26) == 1 && c1_c64(b + 30) == 2048 &&
-           c1_c64(b + 38) == 6291456 && memcmp(b + 46, GUID, 16) == 0 && b[62] == 2 && b[63] == 2);
-    EXPECT(b[64] == 4 && b[65] == 4 && c1_c16(b + 66) == 48 && memcmp(b + 68, "\\\0E\0F\0I\0\\\0B\0", 12) == 0 &&
-           c1_c16(b + 68 + 42) == 0);
-    EXPECT(b[112] == 0x7f && b[113] == 0xff && c1_c16(b + 114) == 4);
+    EXPECT(b[22] == 4 && b[23] == 1 && c1_read16(b + 24) == 42 && c1_read32(b + 26) == 1 && c1_read64(b + 30) == 2048 &&
+           c1_read64(b + 38) == 6291456 && memcmp(b + 46, GUID, 16) == 0 && b[62] == 2 && b[63] == 2);
+    EXPECT(b[64] == 4 && b[65] == 4 && c1_read16(b + 66) == 48 && memcmp(b + 68, "\\\0E\0F\0I\0\\\0B\0", 12) == 0 &&
+           c1_read16(b + 68 + 42) == 0);
+    EXPECT(b[112] == 0x7f && b[113] == 0xff && c1_read16(b + 114) == 4);
     EXPECT(c1_efi_wpis_zbuduj(b, n - 1, &p) == 0);
     /* read back */
     EXPECT(c1_efi_wpis_czytaj(b, n, &w) == 0 && w.atrybuty == 1 && strcmp(w.opis, C1_EFI_OPIS) == 0 && w.hd &&
@@ -87,11 +87,11 @@ static void budowa(const char *katalog)
     /* NEGATIVE: every shortened entry is refused (no End, path past the end, description without its 0) */
     for (i = 0; i < n; i++)
         EXPECT(c1_efi_wpis_czytaj(b, i, &w) != 0);
-    memcpy(s, b, n), c1_z16(s + 4, (uint16_t)(c1_c16(s + 4) + 2));
+    memcpy(s, b, n), c1_write16(s + 4, (uint16_t)(c1_read16(s + 4) + 2));
     EXPECT(c1_efi_wpis_czytaj(s, n, &w) != 0); /* the path longer than the entry */
-    memcpy(s, b, n), c1_z16(s + 66, 200);
+    memcpy(s, b, n), c1_write16(s + 66, 200);
     EXPECT(c1_efi_wpis_czytaj(s, n, &w) != 0); /* a node past its path */
-    memcpy(s, b, n), c1_z16(s + 66, 2);
+    memcpy(s, b, n), c1_write16(s + 66, 2);
     EXPECT(c1_efi_wpis_czytaj(s, n, &w) != 0); /* a node shorter than its header */
     memcpy(s, b, n), s[112] = 0x7e;
     EXPECT(c1_efi_wpis_czytaj(s, n, &w) != 0); /* no End */
@@ -110,7 +110,7 @@ static void budowa(const char *katalog)
         memcpy(s, b, 22);
         memcpy(s + 22, pci, sizeof pci);
         memcpy(s + 22 + sizeof pci, b + 22, n - 22);
-        c1_z16(s + 4, (uint16_t)(c1_c16(b + 4) + sizeof pci));
+        c1_write16(s + 4, (uint16_t)(c1_read16(b + 4) + sizeof pci));
         EXPECT(c1_efi_wpis_czytaj(s, n + sizeof pci, &w) == 0 && w.hd && w.partycja.od == 2048 &&
                w.partycja.dl == 6291456 && c1_efi_wpis_nasz(&w, GUID));
     }
@@ -178,7 +178,7 @@ static void kolejnosc(const char *katalog)
     }
     EXPECT(c1_efi_kolejnosc_bez(k, n, 7) == 4 && c1_efi_kolejnosc_bez(k, 0, 1) == 0 && c1_efi_kolejnosc_bez(k, -1, 1) == -1);
     /* the order efibootmgr shows: C1 first, then the stranger */
-    c1_z16(b, 3), c1_z16(b + 2, 0);
+    c1_write16(b, 3), c1_write16(b + 2, 0);
     zapisz(katalog, "BootOrder", b, 4);
 }
 

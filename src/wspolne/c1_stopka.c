@@ -3,20 +3,20 @@
 
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 
 void c1_stopka_zbuduj(uint64_t czas, uint8_t b[C1_STOPKA])
 {
     memset(b, 0, C1_STOPKA);
     memcpy(b, "K1S1", 4);
-    c1_z64(b + 8, czas >= C1_STOPKA_OD && czas < C1_STOPKA_DO ? czas : 0);
+    c1_write64(b + 8, czas >= C1_STOPKA_OD && czas < C1_STOPKA_DO ? czas : 0);
 }
 
 int c1_stopka_czytaj(const uint8_t b[C1_STOPKA], uint64_t *czas)
 {
-    uint64_t c = c1_c64(b + 8);
+    uint64_t c = c1_read64(b + 8);
     *czas = 0;
-    if (memcmp(b, "K1S1", 4) != 0 || c1_c32(b + 4) != 0 || (c != 0 && (c < C1_STOPKA_OD || c >= C1_STOPKA_DO)))
+    if (memcmp(b, "K1S1", 4) != 0 || c1_read32(b + 4) != 0 || (c != 0 && (c < C1_STOPKA_OD || c >= C1_STOPKA_DO)))
         return -1;
     *czas = c;
     return 0;
