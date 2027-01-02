@@ -139,12 +139,59 @@ class ConverterSafetyTests(unittest.TestCase):
         self.assertEqual(notice.read_text(encoding="utf-8"), POLISH_ASCII + "\n")
         self.assertEqual(self.run_converter("gate").returncode, 1)
 
-    def test_audit_refuses_unreviewed_identifier_merge(self) -> None:
+    def test_audit_refuses_unreviewed_identifier_merge_with_existing_target(self) -> None:
         self.put("src/main.c", "int " + "".join(map(chr, (112, 108, 105, 107))) + ";\nint file;\n")
         result = self.run_converter("audit")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("MERGE (needs review)",
-                      (self.reports / "english_decisions.txt").read_text(encoding="utf-8"))
+        report = (self.reports / "english_decisions.txt").read_text(encoding="utf-8")
+        self.assertIn("MERGE (needs review) file <- " + repr(["".join(map(chr, (112, 108, 105, 107)))]), report)
+        self.assertIn("existing target already declared: file", report)
+
+    def test_audit_collapses_duplicate_merge_report_without_weakening_gate(self) -> None:
+        self.put("src/main.c", "int " + "".join(map(chr, (107, 111, 100))) + ";\nint " + "".join(map(chr, (107, 111, 100, 117))) + ";\nint code;\n")
+        result = self.run_converter("audit")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = (self.reports / "english_decisions.txt").read_text(encoding="utf-8")
+        merge_lines = [line for line in report.splitlines()
+                       if line.startswith("MERGE (needs review) code <-")]
+        self.assertEqual(len(merge_lines), 1, report)
+        self.assertIn(repr(["".join(map(chr, (107, 111, 100))), "".join(map(chr, (107, 111, 100, 117)))]), merge_lines[0])
+        self.assertIn("existing target already declared: code", merge_lines[0])
+        self.assertIn("audit: ambiguous=0 blockers=0 merges=1", result.stdout)
+
+    def test_power_message_conversions_are_distinct(self) -> None:
+        source = self.put(
+            "src/main.c",
+            "int C1_KOM_WYLACZ = 51; int C1_KOM_WYLACZANIE = 194;\n",
+        )
+        result = self.run_converter("audit")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.apply()
+        converted = source.read_text(encoding="utf-8")
+        self.assertIn("C1_MESSAGE_POWER_ACTION = 51", converted)
+        self.assertIn("C1_MESSAGE_POWERING_DOWN = 194", converted)
+
+    def test_reviewed_collisions_remain_distinct_after_conversion(self) -> None:
+        source = self.put(
+            "src/main.c",
+            "#define C1_POWIAD_MAKS 521\n#define C1_POW_MAKS 9\n"
+            "#define KANALOW 16\n#define KANALY 4\n"
+            "#ifndef C1_SKALA_H\n#define C1_SKALA_H\nint ui_scale;\n#endif\n"
+            "#ifndef C1_SKALUJ_H\n#define C1_SKALUJ_H\nint image_resize;\n#endif\n",
+        )
+        result = self.run_converter("audit")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.apply()
+        converted = source.read_text(encoding="utf-8")
+        for declaration in (
+            "#define C1_NOTIFICATION_MAX_BYTES 521",
+            "#define C1_SURFACES_PER_CLIENT_MAX 9",
+            "#define VAULT_WRITE_CHANNELS_LIMIT 16",
+            "#define BLUETOOTH_TEST_CHANNELS_LIMIT 4",
+            "#ifndef C1_UI_SCALE_H",
+            "#ifndef C1_IMAGE_RESIZE_H",
+        ):
+            self.assertIn(declaration, converted)
 
     def test_gate_includes_third_party_text_in_scan(self) -> None:
         third_party = "src/" + "".join(map(chr, (122, 101, 119, 110, 101, 116, 114, 122, 110, 101))) + "/lib/fixture.txt"
