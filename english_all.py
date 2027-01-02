@@ -31,6 +31,13 @@ from english_dictionary import C_KEYWORDS, LIBC_RESERVED, PROTECT
 from english_concepts import (CONCEPTS, OVERRIDES, SENSITIVE, PHRASES,
                               PL_WORDS, PL, TEXT_EXT)
 
+# Reviewed identifiers with different meanings must never share a target.
+OVERRIDES = {**OVERRIDES,
+ "C1_KOM_WYLACZ":"C1_MESSAGE_POWER_ACTION","C1_KOM_WYLACZANIE":"C1_MESSAGE_POWERING_DOWN",
+ "C1_POWIAD_MAKS":"C1_NOTIFICATION_MAX_BYTES","C1_POW_MAKS":"C1_SURFACES_PER_CLIENT_MAX",
+ "C1_SKALA_H":"C1_UI_SCALE_H","C1_SKALUJ_H":"C1_IMAGE_RESIZE_H",
+ "KANALOW":"VAULT_WRITE_CHANNELS_LIMIT","KANALY":"BLUETOOTH_TEST_CHANNELS_LIMIT"}
+
 def build():
     m, amb = {}, set()
     for eng, forms in CONCEPTS:
@@ -95,9 +102,12 @@ for t in declared:
     m = mtok(t)
     if m != t: tgt[m].add(t)
 for m, o in sorted(tgt.items()):
-    if len(o) > 1: merges.append("MERGE (needs review) %s <- %s" % (m, sorted(o)))
-    if m in C_KEYWORDS or m in LIBC_RESERVED: blockers.append("BLOCK reserved: %s <- %s" % (m, sorted(o)))
-    elif m in declared and m not in o: merges.append("MERGE (needs review) %s <- %s" % (m, sorted(o)))
+    existing_target = m in declared and m not in o
+    reserved = m in C_KEYWORDS or m in LIBC_RESERVED
+    if len(o) > 1 or (existing_target and not reserved):
+        note = " (existing target already declared: %s)" % m if existing_target else ""
+        merges.append("MERGE (needs review) %s <- %s%s" % (m, sorted(o), note))
+    if reserved: blockers.append("BLOCK reserved: %s <- %s" % (m, sorted(o)))
 
 paths = [os.path.relpath(os.path.join(dp,f),".") for dp,_,fs in os.walk(".")
          if ".git" not in dp.split(os.sep) for f in fs]
