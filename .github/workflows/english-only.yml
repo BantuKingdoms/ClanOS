@@ -1,0 +1,33 @@
+name: english-only
+on:
+  workflow_dispatch:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    env:
+      ENGLISH_REPORT_DIR: ${{ runner.temp }}/english-reports
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - name: Converter safety tests
+        run: python3 -m unittest discover -s testy/host -p 'test_english_all_safety.py' -v
+      - name: Audit (must be clean)
+        run: python3 english_all.py audit .
+      - name: Apply
+        run: python3 english_all.py apply .
+      - name: Zero-Polish gate
+        run: python3 english_all.py gate .
+      - name: Host tests
+        run: make testy-host
+      - name: Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: english-reports
+          path: ${{ runner.temp }}/english-reports/
