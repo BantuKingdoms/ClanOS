@@ -95,9 +95,12 @@ for t in declared:
     m = mtok(t)
     if m != t: tgt[m].add(t)
 for m, o in sorted(tgt.items()):
-    if len(o) > 1: merges.append("MERGE (needs review) %s <- %s" % (m, sorted(o)))
-    if m in C_KEYWORDS or m in LIBC_RESERVED: blockers.append("BLOCK reserved: %s <- %s" % (m, sorted(o)))
-    elif m in declared and m not in o: merges.append("MERGE (needs review) %s <- %s" % (m, sorted(o)))
+    existing_target = m in declared and m not in o
+    reserved = m in C_KEYWORDS or m in LIBC_RESERVED
+    if len(o) > 1 or (existing_target and not reserved):
+        note = " (existing target already declared: %s)" % m if existing_target else ""
+        merges.append("MERGE (needs review) %s <- %s%s" % (m, sorted(o), note))
+    if reserved: blockers.append("BLOCK reserved: %s <- %s" % (m, sorted(o)))
 
 paths = [os.path.relpath(os.path.join(dp,f),".") for dp,_,fs in os.walk(".")
          if ".git" not in dp.split(os.sep) for f in fs]
