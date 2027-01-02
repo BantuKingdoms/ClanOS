@@ -90,7 +90,7 @@ CONCEPTS = [
  ("driver","sterownik sterownika sterownikiem"),("drivers","sterowniki sterownikow sterownikom"),
  ("request","prosba prosby prosbie"),("requests","prosb prosbom prosbami"),
  ("button","przycisk przycisku przyciskiem"),("buttons","przyciski przyciskow przyciskom"),
- ("link","lacze lacza laczem laczu"),("links","linki linkow linkom linkami"),
+ ("linkage","lacze lacza laczem laczu"),("links","linki linkow linkom linkami"),
  ("notify","powiad pow powiadomienie"),("notifications","powiadomienia powiadomien"),
  ("device","urzadzenie urzadzenia urzadzeniem"),("devices","urzadzen urzadzeniom"),
  ("package","paczka paczki paczce"),("packages","pakiety pakietow pakietom"),
@@ -106,7 +106,7 @@ CONCEPTS = [
  ("patch","latka latce"),("patches","latki latek latkom latkami"),
  ("storage","magazyn mag magazynu magazynem magazynie"),("store","sklep sklepu sklepem sklepie"),
  ("layout","uklad ukladu ukladem ukladzie"),("placement","rozmieszczenie rozmieszczenia"),
- ("date","data daty dacie"),("data","dane danych danym danymi"),("time","czas czasu czasem"),
+ ("date","data daty dacie"),("data","dane danych danym danymi"),("timestamp","czas czasu czasem"),
  ("internal","wew wewnetrzny wewnetrzna"),("listing","spis spisu spisem"),
  ("vault","skarbiec skarb skarbcu skarbcowi skarbcem"),("supervisor","nadzorca nadzorcy"),
  ("broker","posrednik posr posrednika posrednikiem posredniku"),("toolkit","przybornik przybornika przybornikiem"),
@@ -119,10 +119,10 @@ CONCEPTS = [
  ("bar","pasek paska paskiem"),("bars","paski paskow"),("top","gora gory gorze"),("bottom","dol dolu dolem"),
  ("center","srodek srodka srodkiem"),("width","szer"),("height","wys"),("background","tlo tla tlem"),
  ("content","tresc tresci trescia zawartosc"),("memory","pamiec pamieci pamiecia"),
- ("brightness","jasnosc jasnosci jasnoscia"),("sleep","sen snu snem"),("welcome","powitanie powitania powitaniem"),
+ ("brightness","jasnosc jasnosci jasnoscia"),("sleep_mode","sen snu snem"),("welcome","powitanie powitania powitaniem"),
  ("appearance","wyglad wygladu wygladem"),("settings","ustawienia ustawien ustawieniom"),
  ("setting","ustawienie ustawieniem"),("choice","wybor wyboru wyborem wyborze"),
- ("preview","podglad podgladu podgladem"),("clock","zegar zegara zegarem zegarze"),
+ ("preview","podglad podgladu podgladem"),("wallclock","zegar zegara zegarem zegarze"),
  ("calculator","kalkulator kalkulatora kalkulatorem"),("equalizer","korektor korektora korektorem"),
  ("clipboard","schowek schowka schowkiem"),("bridge","most mostu mostem"),
  ("relay","przekaznik przekaznika przekaznikiem"),("compositor","kompozytor kompozytora kompozytorem"),
@@ -131,12 +131,12 @@ CONCEPTS = [
  ("kernel","jadro jadra jadrem"),("tools","narzedzia narzedzi narzedziom"),("common","wspolne wspolny wspolna"),
  ("external","zewnetrzne zewnetrzny"),("cleanup","porzadki sprzatanie"),("rescue","ratunek ratunku ratunkiem"),
  ("security","zabezpieczenia zabezpieczen"),("permissions","uprawnienia uprawnien"),
- ("write","zapis zapisu zapisem"),("save","zapisz"),("read","czytaj"),("readout","odczyt odczytu"),
- ("receive","odbior odbierz"),("send","wyslij"),("dispatch","wysylka"),("close","zamknij"),("delete","usun"),
+ ("writeout","zapis zapisu zapisem"),("save","zapisz"),("fetch","czytaj"),("readout","odczyt odczytu"),
+ ("receive","odbior odbierz"),("transmit","wyslij"),("dispatch","wysylka"),("shut","zamknij"),("delete","usun"),
  ("append","dodaj"),("set","ustaw"),("show","pokaz"),("check","sprawdz"),("wait","czekaj czeka"),
  ("handle","obsluz"),("result","wynik wyniku wynikiem"),("state","stan stanu stanem"),("change","zmiana zmiany"),
  ("step","krok kroku krokiem"),("target","cel celu celem"),("end","koniec konca koncem"),("new","nowy nowa nowe"),
- ("ready","gotowe gotowy"),("none","brak"),("char","znak znaku znakiem"),("chars","znaki znakow"),
+ ("ready","gotowe gotowy"),("none","brak"),("glyph","znak znaku znakiem"),("glyphs","znaki znakow"),
  ("row","wiersz wiersza wierszem"),("line","linia linii"),("list","lista listy liscie"),("map","mapa mapy mapie"),
  ("tree","drzewo drzewa drzewem"),("copy","kopia kopii kopie"),("size","rozmiar rozmiaru rozmiarem"),
  ("scale","skala skali skaluj"),("convert","przelicz prz"),("count","licz"),("number","liczba liczby liczbie"),
@@ -151,10 +151,13 @@ CONCEPTS = [
  ("grid","siatka"),("download","pobieranie pobranie"),("downloads","pobrane"),("login","logowanie zaloguj"),
  ("boot","rozruch"),("shutdown","wylaczanie wylacz"),("worker","robot"),("guard","stroz"),("recon","zwiad"),
  ("scout","zwiadowca"),("live","zywy"),("usb","pendrive"),("disc","plyta plyty plycie"),("build","zbuduj zrob"),
+ ("architecture","architektura"),("manual","instrukcja"),("risks","ryzyka"),
+ ("glossary","slownik"),("pitfalls","pulapki"),("dependencies","zaleznosci"),("license","licencja"),
+ ("code","kod kodu"),("intel","intela"),
  ("merge","scal"),("unpack","rozpakuj"),("probe","proba proby"),("sample","probka probki"),("strip","pas pasa"),
- ("index","indeks indeksu"),
+ ("index_map","indeks indeksu"),
 ]
-OVERRIDES = {"katalog_sklepu":"store_catalog","sklep_katalog":"store_catalog","spis_tresci":"table_of_contents"}
+OVERRIDES = {"DO_ZROBIENIA":"TODO","katalog_sklepu":"store_catalog","sklep_katalog":"store_catalog","spis_tresci":"table_of_contents"}
 SENSITIVE = {"c1_jezyk":"c1_lang","c1_motyw":"c1_theme","c1.jezyk":"c1.lang","c1.motyw":"c1.theme",
  "c1.czas":"c1.time","c1.skala":"c1.scale","c1.filmy":"c1.video","c1.rozmowy":"c1.calls","c1.otworz":"c1.open",
  "C1-DANE":"C1-DATA","C1-SKARB":"C1-VAULT","C1-NADZORCA":"C1-SUPERVISOR","C1-EKRAN":"C1-SCREEN",
@@ -186,9 +189,18 @@ def build():
     for f in amb: m.pop(f, None)
     return m, sorted(amb)
 MAP, AMBIGUOUS = build()
+def _seg(p):
+    if p in MAP: return MAP[p]
+    q = p.lower()
+    if q in MAP:
+        t = MAP[q]
+        if p.isupper(): return t.upper()
+        if p[0].isupper(): return t[0].upper() + t[1:]
+        return t
+    return p
 def mtok(t):
     if t in OVERRIDES: return OVERRIDES[t]
-    return "_".join(MAP.get(p, p) for p in t.split("_"))
+    return "_".join(_seg(p) for p in t.split("_"))
 def files():
     for dp, dn, fs in os.walk("."):
         if ".git" in dp.split(os.sep): continue
@@ -260,6 +272,10 @@ if MODE == "gate":
     for r in files():
         for i, l in enumerate(rd(r).split("\n"), 1):
             if polish(l): res.append("%s:%d: %s" % (r, i, l.strip()[:110]))
+    for r in files():
+        b = os.path.basename(r)
+        if polish(b) or any(seg.lower() in MAP for seg in re.split(r"[-_.]", b)):
+            res.append("PATH " + r)
     wr("english_worklist.txt", "\n".join(res) + "\n")
     print("gate: %d Polish lines remain" % len(res) if res else "gate PASSED: zero Polish.")
     sys.exit(1 if res else 0)
@@ -301,9 +317,21 @@ for p in sorted(paths, key=lambda x: -x.count(os.sep)):
         q = os.path.join(d, nb+e)
         if os.path.exists(q): os.remove(p)
         else: os.rename(p, q); nm[p] = q
+dirs = sorted([os.path.relpath(dp,".") for dp,_,_ in os.walk(".")
+               if ".git" not in dp.split(os.sep) and not third(os.path.relpath(dp,"."))],
+              key=lambda x:-x.count(os.sep))
+for d in dirs:
+    if d == "." or not os.path.isdir(d): continue
+    par, b = os.path.split(d); nb = mtok(b)
+    if nb != b:
+        q = os.path.join(par, nb)
+        if not os.path.exists(q): os.rename(d, q); nm[d] = q
+bmap = {os.path.basename(a): os.path.basename(b) for a, b in nm.items()}
 for r in files():
     t = rd(r); nt = t
     for a, b in sorted(nm.items(), key=lambda x:-len(x[0])): nt = nt.replace(a, b)
+    for a, b in sorted(bmap.items(), key=lambda x:-len(x[0])):
+        nt = re.sub(r'(?<![\w/])' + re.escape(a) + r'(?![\w])', b, nt)
     if nt != t: wr(r, nt)
 json.dump(nm, open("english_file_map.json","w"), ensure_ascii=False, indent=0)
 print("renamed %d paths" % len(nm))
