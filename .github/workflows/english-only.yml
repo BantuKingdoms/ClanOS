@@ -8,13 +8,14 @@ jobs:
   convert:
     runs-on: ubuntu-latest
     env:
-      ENGLISH_REPORT_DIR: ${{ runner.temp }}/english-reports
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
       - uses: actions/setup-python@v5
         with: { python-version: '3.11' }
+      - name: Configure report directory
+        run: echo "ENGLISH_REPORT_DIR=$RUNNER_TEMP/english-reports" >> "$GITHUB_ENV"
       - name: Converter safety tests
         run: python3 -m unittest discover -s testy/host -p 'test_english_all_safety.py' -v
       - name: Audit (must be clean)
