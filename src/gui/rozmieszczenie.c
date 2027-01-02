@@ -3,7 +3,7 @@
 
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 
 int rozm_aplikacja(uint32_t klucz)
 {
@@ -347,10 +347,10 @@ size_t rozm_zapisz(const struct rozmieszczenie *r, uint8_t *buf, size_t n)
     p = 4;
     buf[p++] = (uint8_t)r->n_pasek;
     for (i = 0; i < r->n_pasek; i++, p += 4)
-        c1_z32(buf + p, r->pasek[i]);
+        c1_write32(buf + p, r->pasek[i]);
     buf[p++] = (uint8_t)r->n_ikon;
     for (i = 0; i < r->n_ikon; i++) {
-        c1_z32(buf + p, r->ikony[i].klucz);
+        c1_write32(buf + p, r->ikony[i].klucz);
         buf[p + 4] = r->ikony[i].kol;
         buf[p + 5] = r->ikony[i].wiersz;
         p += 6;
@@ -388,7 +388,7 @@ int rozm_czytaj(const uint8_t *buf, size_t n, struct rozmieszczenie *r)
         return -1;
     dl = v == 1 ? 3 : 6;
     for (i = 0; i < buf[4]; i++, p += kp) { /* `t` has room: each key C1 knows is there once */
-        uint32_t kl = v == 3 ? c1_c32(buf + p) : buf[p];
+        uint32_t kl = v == 3 ? c1_read32(buf + p) : buf[p];
         int obcy = v == 3 && klucz_innej_c1(kl);
         if (!(v == 3 ? na_pasek(kl) || obcy : rozm_aplikacja(kl) != 0) || powtorzone(buf + p, i, kp, 0, kp))
             return -1;
@@ -400,7 +400,7 @@ int rozm_czytaj(const uint8_t *buf, size_t n, struct rozmieszczenie *r)
     if (buf[p] > (v == 1 ? C1_APL_MAKS : ROZM_IKON_MAKS) || n != p + 1 + dl * buf[p])
         return -1;
     for (i = 0, ile = buf[p++]; i < ile; i++, p += dl) {
-        struct rozm_ikona ik = { v == 1 ? buf[p] : c1_c32(buf + p), buf[p + dl - 2], buf[p + dl - 1] };
+        struct rozm_ikona ik = { v == 1 ? buf[p] : c1_read32(buf + p), buf[p + dl - 2], buf[p + dl - 1] };
         int obcy = v == 3 && klucz_innej_c1(ik.klucz);
         if (!(v == 1 ? rozm_aplikacja(ik.klucz) != 0 : klucz_dobry(ik.klucz) || obcy) || ik.kol > ROZM_KOMORKA_MAKS ||
             ik.wiersz > ROZM_KOMORKA_MAKS || powtorzone(buf + p, i, dl, 0, dl - 2) || powtorzone(buf + p, i, dl, dl - 2, 2))

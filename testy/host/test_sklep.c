@@ -11,7 +11,7 @@
  * header, a name of an image that is not one. */
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_komunikat.h"
 #include "c1_manifest.h"
 #include "c1_ogloszenie.h"
@@ -199,7 +199,7 @@ static void czytanie2(void)
     EXPECT(n == C1_SKLEP_NAGLOWEK + 3 * C1_SKLEP_WPIS + 64);
     EXPECT(c1_sklep_czytaj(b, n, &s) == 0 && c1_sklep_sprawdz_podpis(b, n, pub) == 0);
     EXPECT(s.format == 2 && s.wersja == 0 && s.n == 3 && s.dl == n - 64 && s.podpisano == 1800000000 &&
-           c1_same_zera(s.baza, 32));
+           c1_all_zero(s.baza, 32));
     memset(a, 0xaa, 32), memset(bb, 0xbb, 32);
     EXPECT(s.w[0].nr == 6 && s.w[0].wersja == 0x010000 && s.w[0].min_c1 == 0 && memcmp(s.w[0].baza, a, 32) == 0 &&
            strcmp(s.w[0].linia, LINIA_A) == 0 && s.w[0].o.bloki == 768);
@@ -312,8 +312,8 @@ static void szesnastkowe(void)
     uint8_t b[32];
     EXPECT(c1_sklep_hex(BAZA, b) == 0 && b[0] == 0x00 && b[1] == 0x11 && b[31] == 0xff);
     EXPECT(c1_sklep_hex("00112233445566778899AABBCCDDEEFF00112233445566778899aabbccddeeff", b) != 0 &&
-           c1_same_zera(b, 32)); /* NEGATIVE: uppercase */
-    EXPECT(c1_sklep_hex("0011", b) != 0 && c1_same_zera(b, 32)); /* NEGATIVE: too short */
+           c1_all_zero(b, 32)); /* NEGATIVE: uppercase */
+    EXPECT(c1_sklep_hex("0011", b) != 0 && c1_all_zero(b, 32)); /* NEGATIVE: too short */
 }
 
 static void swiezosc(void)

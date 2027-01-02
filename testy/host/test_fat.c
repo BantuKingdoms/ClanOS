@@ -10,7 +10,7 @@
 #include <time.h>
 
 #include "c1_fat.h"
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_pendrive.h"
 #include "c1_test_host.h"
 
@@ -199,7 +199,7 @@ static void fat12(const char *kat)
 /* The FAT entry of cluster `k` (FAT16) in the image `o`, first FAT. */
 static void ustaw_fat16(struct obraz *o, const struct fat *f, uint32_t k, uint16_t v)
 {
-    c1_z16(o->d + f->start + f->fat_od + k * 2, v);
+    c1_write16(o->d + f->start + f->fat_od + k * 2, v);
 }
 
 static void fat16(const char *kat)
@@ -218,8 +218,8 @@ static void fat16(const char *kat)
     k = w->klaster;
     /* a loop: the second cluster points back to the first */
     {
-        uint16_t druga = c1_c16(o.d + f.start + f.fat_od + k * 2);
-        uint16_t stara = c1_c16(o.d + f.start + f.fat_od + druga * 2);
+        uint16_t druga = c1_read16(o.d + f.start + f.fat_od + k * 2);
+        uint16_t stara = c1_read16(o.d + f.start + f.fat_od + druga * 2);
         unsigned przed;
         ustaw_fat16(&o, &f, druga, (uint16_t)k);
         f.bufor_jest = 0;
@@ -255,7 +255,7 @@ static void fat16(const char *kat)
         uint8_t *e = o.d + f.start + f.korzen_od;
         for (int i = 0; i < 16; i++, e += 32)
             if (memcmp(e, "B       BIN", 11) == 0)
-                c1_z16(e + 26, (uint16_t)(f.klastrow + 5));
+                c1_write16(e + 26, (uint16_t)(f.klastrow + 5));
         f.bufor_jest = 0;
         EXPECT(folder(&f, 0) == 0 && n_spis == 2 && znajdz("b.bin") == NULL);
     }
@@ -278,15 +278,15 @@ static void fat32(const char *kat)
     /* a loop in the root folder's chain: bounded by the entries of one folder */
     {
         uint8_t *e = o.d + f.start + f.fat_od + (uint64_t)f.korzen_klaster * 4;
-        uint32_t stara = c1_c32(e);
-        c1_z32(e, f.korzen_klaster);
+        uint32_t stara = c1_read32(e);
+        c1_write32(e, f.korzen_klaster);
         f.bufor_jest = 0;
         przed = o.odczytow;
         EXPECT(folder(&f, 0) == 0 && o.odczytow - przed < 70000); /* ends (an end-of-folder entry stops it) */
-        c1_z32(e, stara);
+        c1_write32(e, stara);
     }
     /* the GPT header points beyond the stick: no FAT, no read outside */
-    c1_z64(o.d + 512 + 72, (uint64_t)o.n);
+    c1_write64(o.d + 512 + 72, (uint64_t)o.n);
     EXPECT(otworz(&f, &o) == FAT_BLAD_FORMAT);
     free(o.d);
 }
@@ -306,7 +306,7 @@ static void fat32_maly(const char *kat)
     EXPECT(znajdz("IMG_20260000_zdjecie.jpg") != NULL && znajdz("IMG_20260099_zdjecie.jpg") != NULL &&
            znajdz("0100_IMG_2026_zdjecie.jpg") != NULL && znajdz("2999_IMG_2026_zdjecie.jpg") != NULL);
     /* the same boot sector with a 16-bit FAT size: by the count FAT16, but no fixed root folder — not FAT */
-    c1_z16(o.d + 22, 1);
+    c1_write16(o.d + 22, 1);
     EXPECT(otworz(&f, &o) == FAT_BLAD_FORMAT);
     free(o.d);
 }

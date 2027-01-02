@@ -6,7 +6,7 @@
 #include <string.h>
 
 #include "dekoder_muzyki.h"
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_dokument.h"
 
 static uint32_t ms_z(uint64_t ile, uint64_t na_sekunde)
@@ -37,7 +37,7 @@ static int flac(const uint8_t *p, size_t n, struct c1_muz_opis *o)
         if (typ == 0 && dl >= 18) { /* STREAMINFO */
             uint32_t czest = (uint32_t)b[10] << 12 | (uint32_t)b[11] << 4 | b[12] >> 4;
             uint32_t bity = ((uint32_t)(b[12] & 1) << 4 | b[13] >> 4) + 1;
-            uint64_t probki = (uint64_t)(b[13] & 0x0f) << 32 | c1_c32be(b + 14);
+            uint64_t probki = (uint64_t)(b[13] & 0x0f) << 32 | c1_read32be(b + 14);
             dzwiek(o, ((b[12] >> 1) & 7) + 1u, czest);
             o->bity = bity >= 8 && bity <= 32 ? (int)bity : 0;
             o->ms = ms_z(probki, o->czestotliwosc);
@@ -56,17 +56,17 @@ static int flac(const uint8_t *p, size_t n, struct c1_muz_opis *o)
 /* *na_sekunde: the bytes of a second of its sound. */
 static void wav_fmt(const uint8_t *b, size_t dl, struct c1_muz_opis *o, uint64_t *na_sekunde)
 {
-    uint16_t format = c1_c16(b), bity = c1_c16(b + 14);
+    uint16_t format = c1_read16(b), bity = c1_read16(b + 14);
     if (dl < 16)
         return;
     if (format == 0xfffe && dl >= 26) { /* WAVE_FORMAT_EXTENSIBLE: the real format in its sub-format, its valid bits */
-        format = c1_c16(b + 24);
-        if (c1_c16(b + 18) != 0)
-            bity = c1_c16(b + 18);
+        format = c1_read16(b + 24);
+        if (c1_read16(b + 18) != 0)
+            bity = c1_read16(b + 18);
     }
-    dzwiek(o, c1_c16(b + 2), c1_c32(b + 4));
+    dzwiek(o, c1_read16(b + 2), c1_read32(b + 4));
     /* ADPCM (2: Microsoft's, 17: IMA) comes in blocks of many frames: only the file itself says how many bytes a second */
-    *na_sekunde = format == 2 || format == 17 ? c1_c32(b + 8) : (uint64_t)c1_c16(b + 12) * o->czestotliwosc;
+    *na_sekunde = format == 2 || format == 17 ? c1_read32(b + 8) : (uint64_t)c1_read16(b + 12) * o->czestotliwosc;
     /* lossless: integers (PCM) of 8..32 bits, or floats (32 bits) — anything else (ADPCM, A-law, µ-law) is not */
     o->bity = (format == 1 && bity >= 8 && bity <= 32) || (format == 3 && bity == 32) ? bity : 0;
 }
@@ -78,7 +78,7 @@ static int wav(const uint8_t *p, size_t n, uint64_t calosc, struct c1_muz_opis *
     if (n < 12 || memcmp(p, "RIFF", 4) != 0 || memcmp(p + 8, "WAVE", 4) != 0)
         return C1_MUZ_BLAD_FORMAT;
     while (i + 8 <= n) {
-        size_t dl = c1_c32(p + i + 4), jest = dl < n - i - 8 ? dl : n - i - 8;
+        size_t dl = c1_read32(p + i + 4), jest = dl < n - i - 8 ? dl : n - i - 8;
         const uint8_t *b = p + i + 8;
         if (memcmp(p + i, "fmt ", 4) == 0) {
             wav_fmt(b, jest, o, &na_sekunde);
@@ -133,10 +133,10 @@ static int mp3(const uint8_t *p, size_t n, uint64_t calosc, struct c1_muz_opis *
     {
         size_t x = i + 4 + (wersja == 3 ? (mono ? 17 : 32) : (mono ? 9 : 17)), v = i + 4 + 32;
         uint32_t na_ramke = wersja == 3 ? 1152 : 576;
-        if (x + 12 <= n && (memcmp(p + x, "Xing", 4) == 0 || memcmp(p + x, "Info", 4) == 0) && (c1_c32be(p + x + 4) & 1))
-            o->ms = ms_z((uint64_t)c1_c32be(p + x + 8) * na_ramke, hz);
+        if (x + 12 <= n && (memcmp(p + x, "Xing", 4) == 0 || memcmp(p + x, "Info", 4) == 0) && (c1_read32be(p + x + 4) & 1))
+            o->ms = ms_z((uint64_t)c1_read32be(p + x + 8) * na_ramke, hz);
         else if (v + 18 <= n && memcmp(p + v, "VBRI", 4) == 0)
-            o->ms = ms_z((uint64_t)c1_c32be(p + v + 14) * na_ramke, hz);
+            o->ms = ms_z((uint64_t)c1_read32be(p + v + 14) * na_ramke, hz);
         else if (kbps != 0) /* a constant bit rate: the size says it */
             o->ms = (calosc - i) * 8 / kbps <= C1_MUZ_DLUGOSC_MAKS_MS ? (uint32_t)((calosc - i) * 8 / kbps) : 0;
     }
@@ -159,8 +159,8 @@ static int pakiety_ogg(const uint8_t *p, size_t n, uint8_t *pakiety[2], size_t d
         if (dane > n)
             break;
         if (pierwsza)
-            seria = c1_c32(p + i + 14), pierwsza = 0;
-        for (size_t s = 0; s < segmenty && ile < 2 && c1_c32(p + i + 14) == seria; s++) {
+            seria = c1_read32(p + i + 14), pierwsza = 0;
+        for (size_t s = 0; s < segmenty && ile < 2 && c1_read32(p + i + 14) == seria; s++) {
             size_t z = p[i + 27 + s];
             uint8_t *nowy;
             if (z > n - dane)
@@ -185,7 +185,7 @@ static uint64_t ostatnia_pozycja(const uint8_t *p, size_t n)
 {
     for (size_t i = n >= 27 ? n - 27 : 0; i > 0 && n - i < (1u << 20); i--)
         if (memcmp(p + i, "OggS", 4) == 0 && p[i + 4] == 0 && (p[i + 5] & 4))
-            return c1_c64(p + i + 6) >> 63 ? 0 : c1_c64(p + i + 6);
+            return c1_read64(p + i + 6) >> 63 ? 0 : c1_read64(p + i + 6);
     return 0;
 }
 
@@ -195,8 +195,8 @@ static int vorbis(const uint8_t *p, size_t n, uint64_t calosc, struct c1_muz_opi
     size_t dl[2] = { 0, 0 };
     int r = C1_MUZ_BLAD_FORMAT;
     if (pakiety_ogg(p, n, pak, dl) == 0 && dl[0] >= 30 && memcmp(pak[0], "\x01vorbis", 7) == 0) {
-        int32_t nominalna = (int32_t)c1_c32(pak[0] + 20);
-        dzwiek(o, pak[0][11], c1_c32(pak[0] + 12));
+        int32_t nominalna = (int32_t)c1_read32(pak[0] + 20);
+        dzwiek(o, pak[0][11], c1_read32(pak[0] + 12));
         if (n == calosc)
             o->ms = ms_z(ostatnia_pozycja(p, n), o->czestotliwosc);
         else if (nominalna > 0) /* only the start of the file: from its bit rate */

@@ -6,7 +6,7 @@
  * generation then is newer than any copy of the disk made before it). Nothing of it in the log. */
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "skarbiec.h"
 
 static uint64_t przy_otwarciu;
@@ -14,7 +14,7 @@ static int po_zapisie;
 
 static void zglos(int e)
 {
-    do_nadzorcy(c1_komunikat_nowy(C1_KOM_SKARB_EPOKA, 0, (int32_t)c1_c32(mag.uuid), (int32_t)c1_c32(mag.uuid + 4),
+    do_nadzorcy(c1_komunikat_nowy(C1_KOM_SKARB_EPOKA, 0, (int32_t)c1_read32(mag.uuid), (int32_t)c1_read32(mag.uuid + 4),
                                   (int32_t)(uint32_t)mag.na_dysku, (int32_t)(uint32_t)(mag.na_dysku >> 32), e));
 }
 

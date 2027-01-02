@@ -3,7 +3,7 @@
 
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_schowek.h"
 
 /* Every type of each direction and its layout (the readability rule 5: a new frame is a row). */
@@ -80,14 +80,14 @@ static int pola(const struct c1_ps_czytnik *c, uint32_t dl, struct c1_ps_ramka *
     const uint8_t *p = c->b + C1_PS_NAGLOWEK;
     int w;
     memset(r, 0, sizeof *r);
-    r->typ = c1_c16(c->b);
-    r->nr = c1_c32(p);
+    r->typ = c1_read16(c->b);
+    r->nr = c1_read32(p);
     w = wiersz(r->typ, c->od_strefy);
     if (r->nr < 1 || r->nr > C1_PS_NR_MAKS || w < 0)
         return -1;
     if (ramki[w].uklad == C1_PS_U_NAZWA) {
-        r->rozmiar = c1_c64(p + 4);
-        r->dodatek = c1_c32(p + 12);
+        r->rozmiar = c1_read64(p + 4);
+        r->dodatek = c1_read32(p + 12);
         r->nl = p[16];
         if (dl != 17u + r->nl || memchr(p + 17, 0, r->nl) != NULL || !nazwa_dobra(w, r->rozmiar, r->dodatek, r->nl))
             return -1;
@@ -96,12 +96,12 @@ static int pola(const struct c1_ps_czytnik *c, uint32_t dl, struct c1_ps_ramka *
         r->dane = p + 4;
         r->dl = dl - 4;
     } else if (ramki[w].uklad == C1_PS_U_WYNIK) {
-        r->wynik = c1_c32(p + 4);
+        r->wynik = c1_read32(p + 4);
         if (r->wynik > ramki[w].wynik_maks)
             return -1;
     } else if (ramki[w].uklad == C1_PS_U_TRZY) {
-        r->x = c1_c32(p + 4);
-        r->y = c1_c32(p + 8);
+        r->x = c1_read32(p + 4);
+        r->y = c1_read32(p + 8);
         if (!trzy_dobre(w, r->nr, r->x, r->y))
             return -1;
     }
@@ -118,8 +118,8 @@ int c1_ps_czytaj(struct c1_ps_czytnik *c, const uint8_t *p, size_t n, size_t *uz
     for (;;) {
         chce = C1_PS_NAGLOWEK;
         if (c->n >= C1_PS_NAGLOWEK) {
-            dl = c1_c32(c->b + 4);
-            if ((uklad = c1_ps_uklad(c1_c16(c->b), c->od_strefy)) == 0 || c1_c16(c->b + 2) != 0)
+            dl = c1_read32(c->b + 4);
+            if ((uklad = c1_ps_uklad(c1_read16(c->b), c->od_strefy)) == 0 || c1_read16(c->b + 2) != 0)
                 return -1;
             dlugosc(uklad, &min, &maks);
             if (dl < min || dl > maks)
@@ -153,22 +153,22 @@ size_t c1_ps_zapisz(const struct c1_ps_ramka *r, int od_strefy, uint8_t *b, size
         (u == C1_PS_U_TRZY && !trzy_dobre(w, r->nr, r->x, r->y)) ||
         (u == C1_PS_U_BAJTY && r->dane == NULL))
         return 0;
-    c1_z16(b, r->typ);
-    c1_z16(b + 2, 0);
-    c1_z32(b + 4, dl);
-    c1_z32(b + 8, r->nr);
+    c1_write16(b, r->typ);
+    c1_write16(b + 2, 0);
+    c1_write32(b + 4, dl);
+    c1_write32(b + 8, r->nr);
     if (u == C1_PS_U_NAZWA) {
-        c1_z64(b + 12, r->rozmiar);
-        c1_z32(b + 20, r->dodatek);
+        c1_write64(b + 12, r->rozmiar);
+        c1_write32(b + 20, r->dodatek);
         b[24] = r->nl;
         memcpy(b + 25, r->nazwa, r->nl);
     } else if (u == C1_PS_U_BAJTY) {
         memmove(b + 12, r->dane, r->dl);
     } else if (u == C1_PS_U_WYNIK) {
-        c1_z32(b + 12, r->wynik);
+        c1_write32(b + 12, r->wynik);
     } else if (u == C1_PS_U_TRZY) {
-        c1_z32(b + 12, r->x);
-        c1_z32(b + 16, r->y);
+        c1_write32(b + 12, r->x);
+        c1_write32(b + 16, r->y);
     }
     return C1_PS_NAGLOWEK + (size_t)dl;
 }

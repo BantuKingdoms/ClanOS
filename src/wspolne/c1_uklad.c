@@ -1,6 +1,6 @@
 /* C1 — the C1-EFI partition, format 2 (see c1_uklad.h). */
 #include "c1_uklad.h"
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 
 #include <string.h>
 
@@ -46,11 +46,11 @@ int c1_uklad_czytaj(const uint8_t *buf, uint64_t partycja, struct c1_uklad *u)
     crypto_blake2b(suma, sizeof suma, buf, SUMA_OFF);
     if (memcmp(suma, buf + SUMA_OFF, sizeof suma) != 0)
         goto zle;
-    u->fat_bajty = c1_c64(buf + 8);
-    u->grubenv_off = c1_c64(buf + 16);
-    u->slot_bajty = c1_c64(buf + 24);
-    u->slot_off[0] = c1_c64(buf + 32);
-    u->slot_off[1] = c1_c64(buf + 40);
+    u->fat_bajty = c1_read64(buf + 8);
+    u->grubenv_off = c1_read64(buf + 16);
+    u->slot_bajty = c1_read64(buf + 24);
+    u->slot_off[0] = c1_read64(buf + 32);
+    u->slot_off[1] = c1_read64(buf + 40);
     if (!c1_uklad_dobry(u, partycja))
         goto zle;
     return 0;
@@ -64,11 +64,11 @@ void c1_uklad_zbuduj(const struct c1_uklad *u, uint8_t *buf)
     memset(buf, 0, C1_UKLAD_BAJTY);
     memcpy(buf, "K1U1", 4);
     buf[4] = 1;
-    c1_z64(buf + 8, u->fat_bajty);
-    c1_z64(buf + 16, u->grubenv_off);
-    c1_z64(buf + 24, u->slot_bajty);
-    c1_z64(buf + 32, u->slot_off[0]);
-    c1_z64(buf + 40, u->slot_off[1]);
+    c1_write64(buf + 8, u->fat_bajty);
+    c1_write64(buf + 16, u->grubenv_off);
+    c1_write64(buf + 24, u->slot_bajty);
+    c1_write64(buf + 32, u->slot_off[0]);
+    c1_write64(buf + 40, u->slot_off[1]);
     crypto_blake2b(buf + SUMA_OFF, 16, buf, SUMA_OFF);
 }
 

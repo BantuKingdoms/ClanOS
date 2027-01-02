@@ -11,7 +11,7 @@
 #include <string.h>
 
 #include "dok_wew.h"
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_log.h"
 #include "skarbiec.h"
 
@@ -60,9 +60,9 @@ static int napraw_wpis(const uint8_t b[C1_DOK_WPIS_BAJTY], uint32_t id, struct c
     memset(&s, 0, sizeof s);
     s.id = id;
     s.rodzaj = b[8];
-    s.rodzic = c1_c32(b + 4);
-    s.generacja = c1_c32(b + 12);
-    s.rozmiar = c1_c64(b + 16);
+    s.rodzic = c1_read32(b + 4);
+    s.generacja = c1_read32(b + 12);
+    s.rozmiar = c1_read64(b + 16);
     if (s.rodzaj == C1_DOK_PLIK) {
         if (s.rozmiar > C1_DOK_MAKS_BAJTY || (s.rozmiar > 0 && !jest_kawalek(id, s.generacja)))
             return -1;
@@ -76,9 +76,9 @@ static int napraw_wpis(const uint8_t b[C1_DOK_WPIS_BAJTY], uint32_t id, struct c
         s.rodzic = C1_FOLDER_DOKUMENTY;
     s.pochodzenie = c1_poch_dobre(b[10]) ? b[10] : C1_POCH_C1;
     s.tworca = b[11] >= 1 && b[11] <= C1_PROFIL_MAKS ? b[11] : C1_PROFIL_PLIKI;
-    s.utworzono = (int64_t)c1_c64(b + 24) < 0 ? 0 : (int64_t)c1_c64(b + 24);
-    s.zmieniono = (int64_t)c1_c64(b + 32) < 0 ? 0 : (int64_t)c1_c64(b + 32);
-    s.kosz = (int64_t)c1_c64(b + 40) < 0 ? 0 : (int64_t)c1_c64(b + 40);
+    s.utworzono = (int64_t)c1_read64(b + 24) < 0 ? 0 : (int64_t)c1_read64(b + 24);
+    s.zmieniono = (int64_t)c1_read64(b + 32) < 0 ? 0 : (int64_t)c1_read64(b + 32);
+    s.kosz = (int64_t)c1_read64(b + 40) < 0 ? 0 : (int64_t)c1_read64(b + 40);
     c1_dok_nazwa_popraw((const char *)b + 48, strnlen((const char *)b + 48, C1_DOK_NAZWA - 1), s.nazwa);
     if (strspn(s.nazwa, "_") == strlen(s.nazwa)) /* nothing of the name left */
         snprintf(s.nazwa, sizeof s.nazwa, "Odzyskany %s %u", s.rodzaj == C1_DOK_PLIK ? "plik" : "folder", id);

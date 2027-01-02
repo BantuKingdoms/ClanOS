@@ -3,7 +3,7 @@
  * reasoning: magazyn.h, docs/komponenty/skarbiec.md. All integers on disk are little-endian; nothing read from the disk is trusted before
  * its checks (header: fields, then MAC with the master key; records: AEAD). */
 #include "magazyn_wew.h"
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_io.h"
 
 #include <errno.h>

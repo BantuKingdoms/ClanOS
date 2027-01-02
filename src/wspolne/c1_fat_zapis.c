@@ -8,7 +8,7 @@
 
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 
 #define KONIEC_LANCUCHA 0x0fffffffu
 #define WPISOW_NAZWY 11     /* a C1 name: up to 127 characters, 13 in a part, and the short entry */
@@ -28,7 +28,7 @@ static int wez(struct fat_zapis *z, uint32_t k, uint32_t *v)
     uint8_t *w;
     int r = c1_tablica_daj(&z->p, &z->t, (uint64_t)k * n, n, 0, &w);
     if (r == 0)
-        *v = n == 2 ? c1_c16(w) : c1_c32(w) & KONIEC_LANCUCHA;
+        *v = n == 2 ? c1_read16(w) : c1_read32(w) & KONIEC_LANCUCHA;
     return r;
 }
 
@@ -40,9 +40,9 @@ static int ustaw(struct fat_zapis *z, uint32_t k, uint32_t v)
     if (r != 0)
         return r;
     if (n == 2)
-        c1_z16(w, (uint16_t)v);
+        c1_write16(w, (uint16_t)v);
     else
-        c1_z32(w, (c1_c32(w) & ~KONIEC_LANCUCHA) | (v & KONIEC_LANCUCHA));
+        c1_write32(w, (c1_read32(w) & ~KONIEC_LANCUCHA) | (v & KONIEC_LANCUCHA));
     return 0;
 }
 
@@ -64,7 +64,7 @@ int fat_z_otworz(struct fat_zapis *z, const struct c1_pisak *p, uint64_t start)
         return r;
     if ((r = c1_nosnik_czytaj(&p->n, start, b, sizeof b)) != 0)
         return r;
-    if (z->f.typ == 12 || (z->f.typ == 32 && (c1_c16(b + 40) & 0x80))) /* one FAT of several in use: not for us */
+    if (z->f.typ == 12 || (z->f.typ == 32 && (c1_read16(b + 40) & 0x80))) /* one FAT of several in use: not for us */
         return NOSNIK_BLAD_TYLKO;
     z->t.od = start + z->f.fat_od;
     z->t.bajty = z->f.fat_bajty;
@@ -83,15 +83,15 @@ static int fsinfo(struct fat_zapis *z)
     uint8_t b[512];
     uint32_t wolne;
     if (z->f.typ != 32 || z->f.fsinfo == 0 || c1_nosnik_czytaj(&z->p.n, od, b, sizeof b) != 0 ||
-        c1_c32(b) != 0x41615252u || c1_c32(b + 484) != 0x61417272u)
+        c1_read32(b) != 0x41615252u || c1_read32(b + 484) != 0x61417272u)
         return 0;
-    wolne = c1_c32(b + 488);
+    wolne = c1_read32(b + 488);
     if (wolne > z->f.klastrow || (int64_t)wolne - z->zajete < 0 || (int64_t)wolne - z->zajete > z->f.klastrow)
         wolne = UINT32_MAX; /* unknown: the next system counts them */
     else
         wolne = (uint32_t)((int64_t)wolne - z->zajete);
-    c1_z32(b + 488, wolne);
-    c1_z32(b + 492, z->szukaj);
+    c1_write32(b + 488, wolne);
+    c1_write32(b + 492, z->szukaj);
     z->zajete = 0;
     return c1_pisak_pisz(&z->p, od + 488, b + 488, 8);
 }
@@ -316,7 +316,7 @@ static void czesc(uint8_t e[FAT_WPIS], const uint16_t *u, int n, int nr, uint8_t
     e[13] = suma;
     for (int i = 0; i < 13; i++) {
         int j = (nr - 1) * 13 + i;
-        c1_z16(e + fat_dluga_miejsca[i], j < n ? u[j] : j == n ? 0 : 0xffff);
+        c1_write16(e + fat_dluga_miejsca[i], j < n ? u[j] : j == n ? 0 : 0xffff);
     }
 }
 
@@ -326,14 +326,14 @@ static void krotki_wpis(uint8_t e[FAT_WPIS], const uint8_t nazwa[11], int atr, u
     memset(e, 0, FAT_WPIS);
     memcpy(e, nazwa, 11);
     e[11] = (uint8_t)atr;
-    c1_z16(e + 14, c->t); /* made */
-    c1_z16(e + 16, c->d);
-    c1_z16(e + 18, c->d); /* last opened: the day */
-    c1_z16(e + 20, (uint16_t)(klaster >> 16));
-    c1_z16(e + 22, c->t); /* changed */
-    c1_z16(e + 24, c->d);
-    c1_z16(e + 26, (uint16_t)klaster);
-    c1_z32(e + 28, rozmiar);
+    c1_write16(e + 14, c->t); /* made */
+    c1_write16(e + 16, c->d);
+    c1_write16(e + 18, c->d); /* last opened: the day */
+    c1_write16(e + 20, (uint16_t)(klaster >> 16));
+    c1_write16(e + 22, c->t); /* changed */
+    c1_write16(e + 24, c->d);
+    c1_write16(e + 26, (uint16_t)klaster);
+    c1_write32(e + 28, rozmiar);
 }
 
 int fat_z_pusty_folder(struct fat_zapis *z, uint32_t klaster, uint32_t rodzic, const struct c1_zap_czas *c)

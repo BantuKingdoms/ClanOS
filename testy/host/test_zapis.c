@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_czas.h"
 #include "c1_test_host.h"
 #include "c1_wolumin.h"
@@ -183,7 +183,7 @@ static uint32_t wolne(void)
         const struct obraz *o = z.u.fat.p.n.ctx;
         for (uint32_t k = 2; k < z.u.fat.f.klastrow + 2; k++) {
             const uint8_t *w = o->d + z.u.fat.t.od + (uint64_t)k * (uint32_t)z.u.fat.f.typ / 8;
-            n += z.u.fat.f.typ == 16 ? c1_c16(w) == 0 : (c1_c32(w) & 0x0fffffff) == 0;
+            n += z.u.fat.f.typ == 16 ? c1_read16(w) == 0 : (c1_read32(w) & 0x0fffffff) == 0;
         }
     }
     return n;

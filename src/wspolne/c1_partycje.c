@@ -3,7 +3,7 @@
 
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 
 int c1_nosnik_czytaj(const struct c1_nosnik *n, uint64_t od, void *buf, uint32_t ile)
 {
@@ -28,17 +28,17 @@ static int gpt(const struct c1_nosnik *n, int (*proba)(void *, uint64_t), void *
     int r = zajrzyj(n, 512, h, sizeof h);
     if (r != 0 || memcmp(h, "EFI PART", 8) != 0)
         return r != 0 ? r : NOSNIK_BLAD_FORMAT;
-    lba = c1_c64(h + 72);
-    ile = c1_c32(h + 80);
-    rozm = c1_c32(h + 84);
+    lba = c1_read64(h + 72);
+    ile = c1_read32(h + 80);
+    rozm = c1_read32(h + 84);
     if (rozm < 128 || rozm > 1024 || rozm % 8 != 0 || lba < 2 || lba > n->rozmiar / 512)
         return NOSNIK_BLAD_FORMAT;
     for (uint32_t i = 0; i < ile && i < 128; i++) {
         uint64_t pierwszy;
         if ((r = zajrzyj(n, lba * 512 + (uint64_t)i * rozm, e, sizeof e)) != 0)
             return r;
-        pierwszy = c1_c64(e + 32);
-        if (c1_same_zera(e, 16) || pierwszy == 0 || pierwszy > n->rozmiar / 512)
+        pierwszy = c1_read64(e + 32);
+        if (c1_all_zero(e, 16) || pierwszy == 0 || pierwszy > n->rozmiar / 512)
             continue;
         if ((r = proba(ctx, pierwszy * 512)) != NOSNIK_BLAD_FORMAT)
             return r;
@@ -64,7 +64,7 @@ int c1_partycje_kazda(const struct c1_nosnik *n, int (*proba)(void *ctx, uint64_
         return gpt(n, proba, ctx);
     for (int i = 0; i < 4; i++) { /* MBR: the four primary partitions (extended ones: not on sticks) */
         const uint8_t *e = b + 446 + 16 * i;
-        uint32_t lba = c1_c32(e + 8);
+        uint32_t lba = c1_read32(e + 8);
         if (e[4] == 0 || e[4] == 0x05 || e[4] == 0x0f || e[4] == 0x85 || lba == 0)
             continue;
         if ((r = proba(ctx, (uint64_t)lba * 512)) != NOSNIK_BLAD_FORMAT)

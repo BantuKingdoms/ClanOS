@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_fat32.h"
 #include "c1_test_host.h"
 #include "start.h"
@@ -84,7 +84,7 @@ static int skrot(uint8_t *d, uint8_t s[32], int *n_zajetych)
         return -1;
     if (n_zajetych != NULL) /* clusters of the tree; and every FAT entry of another cluster must be 0 */
         for (*n_zajetych = 0, k = 2; k <= f.klastrow + 1; k++) {
-            uint32_t v = c1_c32(d + f.fat_od + 4ull * k) & C1_FAT32_KONIEC;
+            uint32_t v = c1_read32(d + f.fat_od + 4ull * k) & C1_FAT32_KONIEC;
             if (c1_fat32_bit(zajete, k))
                 ++*n_zajetych;
             else if (v != 0)
@@ -127,13 +127,13 @@ static void drzewo_i_skrot(uint8_t *dysk, uint8_t *pen, uint8_t *inny)
     EXPECT(skrot(inny, s, NULL) == -1); /* the slots lie elsewhere there: not at `bez` */
     /* NEGATIVE: not FAT32 (a 16-bit FAT size), the FAT not mirrored, a root out of range */
     memcpy(z, pen, OBRAZ);
-    c1_z16(z + 22, 40);
+    c1_write16(z + 22, 40);
     EXPECT(c1_fat32_otworz(&f, &we) == -1);
     memcpy(z, pen, OBRAZ);
-    c1_z16(z + 40, 0x80);
+    c1_write16(z + 40, 0x80);
     EXPECT(c1_fat32_otworz(&f, &we) == -1);
     memcpy(z, pen, OBRAZ);
-    c1_z32(z + 44, 0x0FFFFFF0u);
+    c1_write32(z + 44, 0x0FFFFFF0u);
     EXPECT(c1_fat32_otworz(&f, &we) == -1);
     memcpy(z, pen, OBRAZ);
     EXPECT(c1_fat32_otworz(&f, &we) == 0);
@@ -164,14 +164,14 @@ static void zepsute_drzewa(const uint8_t *pen)
     k = t.w[n_pliku].pierwszy;
     for (i = 0; i < 3; i++) { /* the second entry: free, reserved, the end too early */
         memcpy(z, pen, OBRAZ);
-        c1_z32(z + f.fat_od + 4ull * (k + 1), wart[i]);
+        c1_write32(z + f.fat_od + 4ull * (k + 1), wart[i]);
         EXPECT(c1_fat32_otworz(&f, &we) == 0 && c1_fat32_drzewo(&f, &t, zajete) == -1);
     }
     memcpy(z, pen, OBRAZ);
-    c1_z32(z + f.fat_od + 4ull * (k + 1), k); /* a loop */
+    c1_write32(z + f.fat_od + 4ull * (k + 1), k); /* a loop */
     EXPECT(c1_fat32_otworz(&f, &we) == 0 && c1_fat32_drzewo(&f, &t, zajete) == -1);
     memcpy(z, pen, OBRAZ);
-    c1_z32(z + f.fat_od + 4ull * (k + 1), (uint32_t)(bez[1] - f.dane_od) / f.klaster + 2); /* into slot A */
+    c1_write32(z + f.fat_od + 4ull * (k + 1), (uint32_t)(bez[1] - f.dane_od) / f.klaster + 2); /* into slot A */
     EXPECT(c1_fat32_otworz(&f, &we) == 0 && c1_fat32_drzewo(&f, &t, zajete) == -1);
     free(z);
 }
@@ -179,7 +179,7 @@ static void zepsute_drzewa(const uint8_t *pen)
 /* Both copies of the FAT the same (the second is written with the first). */
 static int kopie_fat(const uint8_t *d)
 {
-    uint64_t od = (uint64_t)c1_c16(d + 14) * c1_c16(d + 11), n = (uint64_t)c1_c32(d + 36) * c1_c16(d + 11);
+    uint64_t od = (uint64_t)c1_read16(d + 14) * c1_read16(d + 11), n = (uint64_t)c1_read32(d + 36) * c1_read16(d + 11);
     return d[16] == 2 && memcmp(d + od, d + od + n, n) == 0;
 }
 
@@ -237,7 +237,7 @@ int main(int argc, char **argv)
     memcpy(d, dysk, OBRAZ);
     EXPECT(wymien(pen, d, -1, 0, &zapisow) == START_WYMIENIONE && zapisow > 10);
     EXPECT(skrot(d, s, &zajetych) == 0 && memcmp(s, skrot_nowy, 32) == 0 && zajetych > 0 && miejsca_dysku(d, dysk));
-    EXPECT(c1_c32(d + 44) != 2 && memcmp(d + 0x200 * 6, d, 0x200) == 0 && kopie_fat(d)); /* the backup boot sector too */
+    EXPECT(c1_read32(d + 44) != 2 && memcmp(d + 0x200 * 6, d, 0x200) == 0 && kopie_fat(d)); /* the backup boot sector too */
     EXPECT(wymien(pen, d, -1, 0, &zapisow2) == START_AKTUALNE && zapisow2 == 0);
     snprintf(sciezka, sizeof sciezka, "%s/wynik.img", argv[1]);
     f = fopen(sciezka, "wb");
@@ -264,9 +264,9 @@ int main(int argc, char **argv)
         uint32_t k;
         EXPECT(c1_fat32_otworz(&fd, &we) == 0 && c1_fat32_drzewo(&fd, &t, zajete) == 0);
         k = (uint32_t)((bez[1] - fd.dane_od) / fd.klaster) + 2; /* slot A: its second cluster ends the chain there */
-        c1_z32(d + fd.fat_od + 4ull * (k + 1), C1_FAT32_KONIEC);
+        c1_write32(d + fd.fat_od + 4ull * (k + 1), C1_FAT32_KONIEC);
         EXPECT(wymien(pen, d, -1, 0, &zapisow2) == START_BLAD_DYSK && zapisow2 == 0);
-        c1_z32(d + fd.fat_od + 4ull * k, k); /* a loop: the disk's tree unreadable */
+        c1_write32(d + fd.fat_od + 4ull * k, k); /* a loop: the disk's tree unreadable */
         EXPECT(wymien(pen, d, -1, 0, &zapisow2) == START_BLAD_DYSK && zapisow2 == 0);
     }
     /* NEGATIVE: a write that reads back changed (the third one: a cluster of a new file) — not switched */

@@ -7,7 +7,7 @@
 #include <string.h>
 
 #include "dok_wew.h"
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "monocypher.h"
 #include "skarbiec.h"
 
@@ -280,7 +280,7 @@ static void zapamietaj_folder(int tworca, uint32_t id)
     char n[C1_MAG_NAZWA];
     uint8_t b[4];
     nazwa_folderu_apl(tworca, n);
-    c1_z32(b, id);
+    c1_write32(b, id);
     ob_zapisz(WL, n, b, sizeof b); /* failing: found by its name next time */
 }
 
@@ -298,8 +298,8 @@ int dok_folder_aplikacji(const char *nazwa, int tworca, int64_t teraz, uint32_t 
     int r;
     nazwa_folderu_apl(tworca, n);
     if (ob_czytaj(WL, n, b, sizeof b, &dl) == C1_MAG_OK && dl == sizeof b) {
-        if (folder_widoczny(c1_c32(b))) {
-            *id = c1_c32(b);
+        if (folder_widoczny(c1_read32(b))) {
+            *id = c1_read32(b);
             return 0;
         }
     } else { /* nothing remembered (files of 0.8.0): its folder by name, once */

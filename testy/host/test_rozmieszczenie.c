@@ -3,7 +3,7 @@
  * step 6: Przeglądarka (a zone with a Start-menu line) on the bar and the desktop, the format "K1R3". */
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_test_host.h"
 #include "rozmieszczenie.h"
 
@@ -235,23 +235,23 @@ static void test_nieznane(void)
     for (i = 0; i < sizeof obce / sizeof obce[0]; i++) {
         uint8_t z[ROZM_BAJTY_MAKS];
         memcpy(z, b, n);
-        c1_z32(z + 5 + 4, obce[i]); /* in place of Notatki on the bar */
+        c1_write32(z + 5 + 4, obce[i]); /* in place of Notatki on the bar */
         EXPECT(rozm_czytaj(z, n, &w) == 1 && w.n_pasek == NP - 1 && w.n_ikon == NP + 1 && w.pasek[0] == C1_APL_ZEGAR &&
                w.pasek[1] == r.pasek[2] && rozm_w_komorce(&w, 7, 3) == C1_APL_NOTATKI);
-        c1_z32(z + (ik - b) + 2 * 6, obce[i]); /* and on the desktop */
+        c1_write32(z + (ik - b) + 2 * 6, obce[i]); /* and on the desktop */
         EXPECT(rozm_czytaj(z, n, &w) == 2 && w.n_ikon == NP && rozm_w_komorce(&w, 7, 3) == 0 &&
                rozm_w_komorce(&w, 0, 0) == ROZM_KOSZ && rozm_w_komorce(&w, 1, 0) == PRZEGLADARKA);
         EXPECT(rozm_zapisz(&w, z, sizeof z) == n - 4 - 6 && rozm_czytaj(z, n - 4 - 6, &w) == 0); /* saved without them */
     }
     for (i = 0; i < sizeof zle / sizeof zle[0]; i++) { /* the key of nothing, Kosz or a file on the bar */
-        c1_z32(b + 5 + 4, zle[i]);
+        c1_write32(b + 5 + 4, zle[i]);
         EXPECT(rozm_czytaj(b, n, &w) == -1);
     }
-    c1_z32(b + 5 + 4, obce[0]);
-    c1_z32(b + 5 + 8, obce[0]); /* the same unknown one twice */
+    c1_write32(b + 5 + 4, obce[0]);
+    c1_write32(b + 5 + 8, obce[0]); /* the same unknown one twice */
     EXPECT(rozm_czytaj(b, n, &w) == -1);
     n = rozm_zapisz(&r, b, ROZM_BAJTY_MAKS);
-    c1_z32(ik + 2 * 6, obce[0]);
+    c1_write32(ik + 2 * 6, obce[0]);
     memcpy(ik + 2 * 6 + 4, ik + 6 + 4, 2); /* an unknown one in Zegar's cell */
     EXPECT(rozm_czytaj(b, n, &w) == -1);
     ik[2 * 6 + 4] = ROZM_KOMORKA_MAKS + 1; /* …and outside the grid */
@@ -259,7 +259,7 @@ static void test_nieznane(void)
     /* a much newer C1: more applications on the bar than this one has at all, as many as the byte counts */
     memcpy(b, "K1R3", 4), b[4] = 255;
     for (i = 0; i < 255; i++)
-        c1_z32(b + 5 + 4 * i, i < 254 ? ROZM_STREFA + 2 + (uint32_t)i : C1_APL_ZEGAR); /* zones 2..255, then Zegar */
+        c1_write32(b + 5 + 4 * i, i < 254 ? ROZM_STREFA + 2 + (uint32_t)i : C1_APL_ZEGAR); /* zones 2..255, then Zegar */
     b[5 + 4 * 255] = 0;
     EXPECT(rozm_czytaj(b, 5 + 4 * 255 + 1, &w) >= 255 - C1_STREFY_MAKS && w.pasek[w.n_pasek - 1] == C1_APL_ZEGAR &&
            rozm_na_pasku(&w, ROZM_STREFA + C1_STREFA_DISCORD) >= 0 && w.n_ikon == 0);

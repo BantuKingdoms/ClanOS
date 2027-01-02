@@ -3,7 +3,7 @@
 
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_mapa.h"
 #include "c1_okno_zapisu.h"
 
@@ -97,8 +97,8 @@ int c1_gpt_usun_obcy(struct c1_gpt_tablica *t, uint32_t nr, uint64_t od, uint64_
     if (nr == 0 || nr > t->g.n || t->wpisy_dl != t->g.n * t->g.rozmiar)
         return -1;
     w = wpis(t, nr - 1);
-    if (pusty(w) || c1_gpt_wpis_c1(w) != 0 || c1_mapa_rodzaj_guid(w) != C1_CZ_WINDOWS || c1_c64(w + 32) != od ||
-        c1_c64(w + 40) != do_)
+    if (pusty(w) || c1_gpt_wpis_c1(w) != 0 || c1_mapa_rodzaj_guid(w) != C1_CZ_WINDOWS || c1_read64(w + 32) != od ||
+        c1_read64(w + 40) != do_)
         return -1;
     memset(w, 0, t->g.rozmiar);
     return 0;
@@ -112,7 +112,7 @@ static int wolne(const struct c1_gpt_tablica *t, uint64_t od, uint64_t do_)
         return 0;
     for (i = 0; i < t->g.n; i++) {
         const uint8_t *w = t->wpisy + (size_t)i * t->g.rozmiar;
-        if (!pusty(w) && !(do_ < c1_c64(w + 32) || od > c1_c64(w + 40)))
+        if (!pusty(w) && !(do_ < c1_read64(w + 32) || od > c1_read64(w + 40)))
             return 0;
     }
     return 1;
@@ -124,9 +124,9 @@ static void crc(struct c1_gpt_tablica *t)
     uint8_t *n[2] = { t->glowny, t->zapasowy };
     uint32_t c = c1_crc32(t->wpisy, t->wpisy_dl);
     for (int i = 0; i < 2; i++) {
-        c1_z32(n[i] + 88, c);
-        c1_z32(n[i] + 16, 0);
-        c1_z32(n[i] + 16, c1_crc32(n[i], t->g.rozmiar_nagl));
+        c1_write32(n[i] + 88, c);
+        c1_write32(n[i] + 16, 0);
+        c1_write32(n[i] + 16, c1_crc32(n[i], t->g.rozmiar_nagl));
     }
     t->g.crc_wpisow = t->z.crc_wpisow = c;
 }

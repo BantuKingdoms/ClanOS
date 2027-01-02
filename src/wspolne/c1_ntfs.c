@@ -6,7 +6,7 @@
 
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_fat.h"
 
 #define A_ETYKIETA 0x60u
@@ -46,18 +46,18 @@ int ntfs_otworz_w(struct ntfs *f, const struct c1_nosnik *n, uint64_t start)
     f->start = start;
     if ((r = c1_nosnik_czytaj(n, start, b, sizeof b)) != 0)
         return r == NOSNIK_BLAD_ODCZYT ? r : NOSNIK_BLAD_FORMAT;
-    sektor = c1_c16(b + 11);
+    sektor = c1_read16(b + 11);
     na_klaster = b[13] > 0xf0 ? 1u << (256 - b[13]) : b[13]; /* over 64 KiB: minus the power of two */
     if (memcmp(b + 3, "NTFS    ", 8) != 0 || b[510] != 0x55 || b[511] != 0xaa || sektor < 512 || sektor > 4096 ||
         !potega2(sektor) || !potega2(na_klaster) || na_klaster > (2u << 20) / sektor)
         return NOSNIK_BLAD_FORMAT;
     f->klaster = sektor * na_klaster;
-    f->klastrow = c1_c64(b + 40) / na_klaster;
+    f->klastrow = c1_read64(b + 40) / na_klaster;
     f->rekord = bajtow((int8_t)b[64], f->klaster);
     if (f->klastrow == 0 || f->klastrow > (n->rozmiar - start) / f->klaster || f->rekord < 1024 ||
         f->rekord > NTFS_REKORD_MAKS || !potega2(f->rekord))
         return NOSNIK_BLAD_FORMAT;
-    return ntfs_mft_otworz(f, c1_c64(b + 48));
+    return ntfs_mft_otworz(f, c1_read64(b + 48));
 }
 
 int ntfs_etykieta(struct ntfs *f, char out[C1_DOK_NAZWA])
@@ -71,7 +71,7 @@ int ntfs_etykieta(struct ntfs *f, char out[C1_DOK_NAZWA])
     if (r != 0 || (v = ntfs_wartosc(f, b, A_ETYKIETA, &dl)) == NULL || dl < 2)
         return r;
     for (uint32_t i = 0; i < dl / 2 && i < 128; i++)
-        z[i] = c1_c16(v + 2 * i);
+        z[i] = c1_read16(v + 2 * i);
     fat_nazwa_dluga(z, dl / 2 < 128 ? (int)(dl / 2) : 128, out);
     return 0;
 }
@@ -109,20 +109,20 @@ static int wpis(struct spis *s, const uint8_t *e, uint32_t dl, uint64_t polozeni
     struct ntfs_wpis w;
     uint16_t z[255];
     int znakow;
-    if (dl < 16 + 66 || c1_c16(e + 10) < 66 || (uint32_t)c1_c16(e + 10) + 16 > dl)
+    if (dl < 16 + 66 || c1_read16(e + 10) < 66 || (uint32_t)c1_read16(e + 10) + 16 > dl)
         return 0;
     znakow = k[64];
-    if (znakow == 0 || 66 + 2 * znakow > c1_c16(e + 10) || k[65] == NAZWA_DOS || (c1_c32(k + 56) & ATR_POMIJANE))
+    if (znakow == 0 || 66 + 2 * znakow > c1_read16(e + 10) || k[65] == NAZWA_DOS || (c1_read32(k + 56) & ATR_POMIJANE))
         return 0; /* the short name of a file that has a long one too; hidden, system, a link */
     memset(&w, 0, sizeof w);
     w.polozenie = polozenie;
-    w.rekord = c1_c64(e) & 0xffffffffffffull;
-    w.folder = (c1_c32(k + 56) & ATR_FOLDER) != 0;
-    w.czas = czas(c1_c64(k + 16));
+    w.rekord = c1_read64(e) & 0xffffffffffffull;
+    w.folder = (c1_read32(k + 56) & ATR_FOLDER) != 0;
+    w.czas = czas(c1_read64(k + 16));
     if (w.rekord < R_SYSTEMOWE)
         return 0; /* $MFT, $Bitmap…, the root itself */
     for (int i = 0; i < znakow; i++)
-        z[i] = c1_c16(k + 66 + 2 * i);
+        z[i] = c1_read16(k + 66 + 2 * i);
     fat_nazwa_dluga(z, znakow, w.nazwa);
     if (w.nazwa[0] == '.')
         return 0;
@@ -137,16 +137,16 @@ static int wpisy(struct spis *s, const uint8_t *h, uint32_t dl, uint64_t polozen
     uint32_t od, koniec;
     if (dl < 16)
         return NOSNIK_BLAD_USZKODZONY;
-    od = c1_c32(h);
-    koniec = c1_c32(h + 4);
+    od = c1_read32(h);
+    koniec = c1_read32(h + 4);
     if (od < 16 || koniec > dl || od > koniec)
         return NOSNIK_BLAD_USZKODZONY;
     while (koniec - od >= 16) {
         const uint8_t *e = h + od;
-        uint32_t n = c1_c16(e + 8);
+        uint32_t n = c1_read16(e + 8);
         if (n < 16 || n % 8 != 0 || n > koniec - od)
             return NOSNIK_BLAD_USZKODZONY;
-        if (c1_c16(e + 12) & WPIS_KONIEC)
+        if (c1_read16(e + 12) & WPIS_KONIEC)
             return 0;
         if (++s->wpisow > FAT_FOLDER_MAKS)
             return 1;
@@ -166,9 +166,9 @@ int ntfs_folder(struct ntfs *f, uint64_t rekord, int (*kazdy)(void *ctx, const s
     int r = rekord >= 1ull << 34 ? NOSNIK_BLAD_USZKODZONY : ntfs_strumien_otworz(f, &s, rekord, A_INDEKS, 1);
     if (r != 0)
         return r == NOSNIK_BLAD_FORMAT ? NOSNIK_BLAD_USZKODZONY : r;
-    if (!s.maly || s.rozmiar < 32 || c1_c32(s.b) != 0x30)
+    if (!s.maly || s.rozmiar < 32 || c1_read32(s.b) != 0x30)
         return NOSNIK_BLAD_USZKODZONY;
-    blok = c1_c32(s.b + 8);
+    blok = c1_read32(s.b + 8);
     if (blok < 1024 || blok > sizeof b || !potega2(blok))
         return NOSNIK_BLAD_USZKODZONY;
     memcpy(b, s.b, (size_t)s.rozmiar);

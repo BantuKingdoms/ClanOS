@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_komunikat.h"
 #include "c1_ogloszenie.h"
 
@@ -35,7 +35,7 @@ static int naglowek_dobry(const struct c1_sklep *s)
         return 0;
     if (s->format == 1)
         return s->wersja != 0 && s->wersja <= 0xffffffu && s->n <= C1_SKLEP_MAKS1;
-    return s->format == 2 && s->wersja == 0 && s->n <= C1_SKLEP_MAKS && c1_same_zera(s->baza, 32);
+    return s->format == 2 && s->wersja == 0 && s->n <= C1_SKLEP_MAKS && c1_all_zero(s->baza, 32);
 }
 
 static size_t dl_wpisu(uint32_t format)
@@ -48,20 +48,20 @@ static int czytaj_wpis(struct c1_sklep *s, uint32_t i, const uint8_t *p)
 {
     struct c1_sklep_wpis *w = &s->w[i];
     size_t linia = s->format == 1 ? 8 : 48, wpis = dl_wpisu(s->format);
-    w->nr = c1_c32(p);
+    w->nr = c1_read32(p);
     if (s->format == 1) {
-        w->dl = c1_c32(p + 4);
+        w->dl = c1_read32(p + 4);
         memcpy(w->baza, s->baza, 32);
     } else {
-        w->wersja = c1_c32(p + 4);
-        w->min_c1 = c1_c32(p + 8);
-        w->dl = c1_c32(p + 12);
+        w->wersja = c1_read32(p + 4);
+        w->min_c1 = c1_read32(p + 8);
+        w->dl = c1_read32(p + 12);
         memcpy(w->baza, p + 16, 32);
     }
     if (w->dl == 0 || w->dl > C1_SKLEP_LINIA_MAKS)
         return -1;
     memcpy(w->linia, p + linia, w->dl);
-    return wpis_dobry(s, i, w) && c1_same_zera(p + linia + w->dl, wpis - linia - w->dl) ? 0 : -1;
+    return wpis_dobry(s, i, w) && c1_all_zero(p + linia + w->dl, wpis - linia - w->dl) ? 0 : -1;
 }
 
 int c1_sklep_czytaj(const uint8_t *b, size_t n, struct c1_sklep *s)
@@ -70,17 +70,17 @@ int c1_sklep_czytaj(const uint8_t *b, size_t n, struct c1_sklep *s)
     memset(s, 0, sizeof s[0]);
     if (n < C1_SKLEP_NAGLOWEK + 64 || n > C1_SKLEP_BAJTY_MAKS || memcmp(b, "K1K1", 4) != 0)
         goto zle;
-    s->format = c1_c32(b + 4);
-    s->wersja = c1_c32(b + 8);
-    s->n = c1_c32(b + 12);
-    s->podpisano = c1_c64(b + 16);
+    s->format = c1_read32(b + 4);
+    s->wersja = c1_read32(b + 8);
+    s->n = c1_read32(b + 12);
+    s->podpisano = c1_read64(b + 16);
     memcpy(s->klucz_id, b + 24, 8);
     memcpy(s->baza, b + 32, 32);
-    s->dl = c1_c32(b + 64);
-    s->flagi = c1_c32(b + 68);
+    s->dl = c1_read32(b + 64);
+    s->flagi = c1_read32(b + 68);
     if ((s->format != 1 && s->format != 2) || !naglowek_dobry(s) ||
         s->dl != C1_SKLEP_NAGLOWEK + s->n * dl_wpisu(s->format) || (size_t)s->dl + 64 != n ||
-        !c1_same_zera(b + 72, C1_SKLEP_NAGLOWEK - 72))
+        !c1_all_zero(b + 72, C1_SKLEP_NAGLOWEK - 72))
         goto zle;
     for (i = 0; i < s->n; i++)
         if (czytaj_wpis(s, i, b + C1_SKLEP_NAGLOWEK + (size_t)i * dl_wpisu(s->format)) != 0)
@@ -93,15 +93,15 @@ zle:
 
 static void zapisz_wpis(const struct c1_sklep *s, const struct c1_sklep_wpis *w, uint8_t *p)
 {
-    c1_z32(p, w->nr);
+    c1_write32(p, w->nr);
     if (s->format == 1) {
-        c1_z32(p + 4, w->dl);
+        c1_write32(p + 4, w->dl);
         memcpy(p + 8, w->linia, w->dl);
         return;
     }
-    c1_z32(p + 4, w->wersja);
-    c1_z32(p + 8, w->min_c1);
-    c1_z32(p + 12, w->dl);
+    c1_write32(p + 4, w->wersja);
+    c1_write32(p + 8, w->min_c1);
+    c1_write32(p + 12, w->dl);
     memcpy(p + 16, w->baza, 32);
     memcpy(p + 48, w->linia, w->dl);
 }
@@ -123,14 +123,14 @@ size_t c1_sklep_zbuduj(struct c1_sklep *s, uint8_t *b, size_t maks)
     }
     memset(b, 0, dl);
     memcpy(b, "K1K1", 4);
-    c1_z32(b + 4, s->format);
-    c1_z32(b + 8, s->wersja);
-    c1_z32(b + 12, s->n);
-    c1_z64(b + 16, s->podpisano);
+    c1_write32(b + 4, s->format);
+    c1_write32(b + 8, s->wersja);
+    c1_write32(b + 12, s->n);
+    c1_write64(b + 16, s->podpisano);
     memcpy(b + 24, s->klucz_id, 8);
     memcpy(b + 32, s->baza, 32);
-    c1_z32(b + 64, (uint32_t)dl);
-    c1_z32(b + 68, s->flagi);
+    c1_write32(b + 64, (uint32_t)dl);
+    c1_write32(b + 68, s->flagi);
     for (i = 0; i < s->n; i++)
         zapisz_wpis(s, &s->w[i], b + C1_SKLEP_NAGLOWEK + (size_t)i * dl_wpisu(s->format));
     s->dl = (uint32_t)dl;

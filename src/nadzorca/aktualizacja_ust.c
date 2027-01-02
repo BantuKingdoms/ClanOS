@@ -8,7 +8,7 @@
  * its own branch (Main): nothing it cannot live with (ADR 0090 Z1). Part of nadzorca (aktualizacja.c asks; see main.c). */
 #include "nadzorca.h"
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_wydania.h"
 
 #define C1_OB_AKTUALIZACJE 5 /* nadzorca (C1_WL_SYSTEM): "Sprawdzaj sam" and update branch — beside C1_OB_STREFY */
@@ -32,8 +32,8 @@ void akt_zapisz_ustawienie(int wlaczone, int galaz)
 {
     uint8_t b[12];
     memcpy(b, "K1S2", 4);
-    c1_z32(b + 4, wlaczone ? 1u : 0u);
-    c1_z32(b + 8, galaz == C1_GALAZ_BETA ? 1u : 0u);
+    c1_write32(b + 4, wlaczone ? 1u : 0u);
+    c1_write32(b + 8, galaz == C1_GALAZ_BETA ? 1u : 0u);
     if (kanal < 0 || c1_skarb_zapisz(kanal, C1_OB_AKTUALIZACJE, b, sizeof b) != 0)
         c1_log(TAG, "aktualizacja: ustawienie aktualizacji — zapis w skarbcu niemożliwy teraz");
 }
@@ -41,10 +41,10 @@ void akt_zapisz_ustawienie(int wlaczone, int galaz)
 /* The saved object (`n` bytes): "Sprawdzaj sam" and the branch, or the defaults (malformed). */
 static void wczytaj(const uint8_t *b, int32_t n)
 {
-    if (n == 8 && memcmp(b, "K1S1", 4) == 0 && c1_c32(b + 4) <= 1)
-        akt_ustawienie((int)c1_c32(b + 4), C1_GALAZ_GLOWNA);
-    else if (n == 12 && memcmp(b, "K1S2", 4) == 0 && c1_c32(b + 4) <= 1 && c1_c32(b + 8) <= 1)
-        akt_ustawienie((int)c1_c32(b + 4), (int)c1_c32(b + 8));
+    if (n == 8 && memcmp(b, "K1S1", 4) == 0 && c1_read32(b + 4) <= 1)
+        akt_ustawienie((int)c1_read32(b + 4), C1_GALAZ_GLOWNA);
+    else if (n == 12 && memcmp(b, "K1S2", 4) == 0 && c1_read32(b + 4) <= 1 && c1_read32(b + 8) <= 1)
+        akt_ustawienie((int)c1_read32(b + 4), (int)c1_read32(b + 8));
     else
         akt_ustawienie(1, C1_GALAZ_BUDOWY);
 }

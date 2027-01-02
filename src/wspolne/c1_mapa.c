@@ -3,7 +3,7 @@
 
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_jezyk.h"
 
 struct rodzaj_guid {
@@ -42,7 +42,7 @@ enum c1_cz_rodzaj c1_mapa_rodzaj_guid(const uint8_t g[16])
     for (i = 0; i < sizeof rodzaje / sizeof rodzaje[0]; i++) {
         const struct rodzaj_guid *r = &rodzaje[i];
         int k;
-        if (c1_c32(g) != r->a || c1_c16(g + 4) != r->b || c1_c16(g + 6) != r->c || g[8] != (uint8_t)(r->d >> 8) ||
+        if (c1_read32(g) != r->a || c1_read16(g + 4) != r->b || c1_read16(g + 6) != r->c || g[8] != (uint8_t)(r->d >> 8) ||
             g[9] != (uint8_t)r->d)
             continue;
         for (k = 0; k < 6 && g[10 + k] == (uint8_t)(r->e >> (8 * (5 - k))); k++)
@@ -74,7 +74,7 @@ void c1_mapa_pytanie(struct c1_mapa *m, int n, const uint32_t *sektor, const uin
 static int czesc_dobra(const struct c1_mapa_czesc *c, const struct c1_mapa_dysk *d, uint64_t *pos, uint8_t *uzyte)
 {
     uint64_t mib = C1_MAPA_MIB / d->sektor;
-    if (!c1_same_zera(c->zero, sizeof c->zero) || c->rodzaj > C1_CZ_RODZAJ_MAKS || (c->flagi & ~C1_CZ_FL_MAKS) != 0 ||
+    if (!c1_all_zero(c->zero, sizeof c->zero) || c->rodzaj > C1_CZ_RODZAJ_MAKS || (c->flagi & ~C1_CZ_FL_MAKS) != 0 ||
         c->dl == 0 || c->od < *pos || c->od >= d->sektory || c->dl > d->sektory - c->od)
         return 0;
     if (c->rodzaj == C1_CZ_WOLNE) {
@@ -106,7 +106,7 @@ static int dysk_dobry(const struct c1_mapa_dysk *d, const struct c1_mapa_dysk *p
         if (!czesc_dobra(&d->c[i], d, &pos, uzyte))
             return 0;
     for (; i < (int)C1_MAPA_CZESCI; i++) /* unused segments all zero */
-        if (!c1_same_zera((const uint8_t *)&d->c[i], sizeof d->c[i]))
+        if (!c1_all_zero((const uint8_t *)&d->c[i], sizeof d->c[i]))
             return 0;
     return 1;
 }
@@ -120,7 +120,7 @@ int c1_mapa_sprawdz(const void *b, size_t dl, const struct c1_mapa *pyt, struct 
     if (m->magia != C1_MAPA_MAGIA || m->wersja != C1_MAPA_WERSJA || m->n != pyt->n || m->zero != 0)
         goto zle;
     for (i = 0; i < (int)C1_MAPA_DYSKI; i++) {
-        if (i >= m->n ? !c1_same_zera((const uint8_t *)&m->d[i], sizeof m->d[i]) : !dysk_dobry(&m->d[i], &pyt->d[i]))
+        if (i >= m->n ? !c1_all_zero((const uint8_t *)&m->d[i], sizeof m->d[i]) : !dysk_dobry(&m->d[i], &pyt->d[i]))
             goto zle;
     }
     return 0;

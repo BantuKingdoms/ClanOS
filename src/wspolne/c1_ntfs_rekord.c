@@ -2,7 +2,7 @@
  * Source of the layout: Linux fs/ntfs/layout.h (struct MFT_RECORD, ATTR_RECORD, ATTR_LIST_ENTRY) and its runlist.c. */
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_ntfs.h"
 
 #define A_LISTA 0x20u
@@ -15,7 +15,7 @@
 /* Every 512 bytes of a record end with a mark; the bytes that belong there are kept at its start. */
 int ntfs_poprawki(uint8_t *b, uint32_t n, const char znak[4])
 {
-    uint32_t od = c1_c16(b + 4), ile = c1_c16(b + 6);
+    uint32_t od = c1_read16(b + 4), ile = c1_read16(b + 6);
     if (memcmp(b, znak, 4) != 0 || ile != n / 512 + 1 || (od & 1) || od < 8 || od + ile * 2 > 510)
         return NOSNIK_BLAD_USZKODZONY;
     for (uint32_t i = 1; i < ile; i++) {
@@ -34,7 +34,7 @@ int ntfs_rekord(struct ntfs *f, uint64_t nr, uint8_t *b)
                                              : ntfs_strumien_czytaj(f, &f->mft, nr * f->rekord, b, f->rekord);
     if (r == 0)
         r = ntfs_poprawki(b, f->rekord, "FILE");
-    if (r == 0 && (!(c1_c16(b + 22) & 1) || c1_c16(b + 20) < 42 || c1_c16(b + 20) >= f->rekord))
+    if (r == 0 && (!(c1_read16(b + 22) & 1) || c1_read16(b + 20) < 42 || c1_read16(b + 20) >= f->rekord))
         r = NOSNIK_BLAD_USZKODZONY; /* not in use */
     return r;
 }
@@ -42,10 +42,10 @@ int ntfs_rekord(struct ntfs *f, uint64_t nr, uint8_t *b)
 /* The attribute after `a` (NULL: the first) in record `b`, wholly inside it; NULL at the end. */
 static const uint8_t *atrybut(const struct ntfs *f, const uint8_t *b, const uint8_t *a)
 {
-    uint32_t od = a == NULL ? c1_c16(b + 20) : (uint32_t)(a - b) + c1_c32(a + 4), dl;
-    if (od > f->rekord - 24 || c1_c32(b + od) == A_KONIEC)
+    uint32_t od = a == NULL ? c1_read16(b + 20) : (uint32_t)(a - b) + c1_read32(a + 4), dl;
+    if (od > f->rekord - 24 || c1_read32(b + od) == A_KONIEC)
         return NULL;
-    dl = c1_c32(b + od + 4);
+    dl = c1_read32(b + od + 4);
     if (dl < 24 || dl % 8 != 0 || dl > f->rekord - od || (b[od + 8] != 0 && dl < 64))
         return NULL;
     return b + od;
@@ -55,7 +55,7 @@ static const uint8_t *atrybut(const struct ntfs *f, const uint8_t *b, const uint
 static int nazwa_dobra(const uint8_t *a, int indeks)
 {
     static const uint8_t i30[8] = { '$', 0, 'I', 0, '3', 0, '0', 0 };
-    uint32_t od = c1_c16(a + 10), dl = c1_c32(a + 4);
+    uint32_t od = c1_read16(a + 10), dl = c1_read32(a + 4);
     if (!indeks)
         return a[9] == 0;
     return a[9] == 4 && od <= dl - 8 && memcmp(a + od, i30, 8) == 0;
@@ -64,10 +64,10 @@ static int nazwa_dobra(const uint8_t *a, int indeks)
 const uint8_t *ntfs_wartosc(const struct ntfs *f, const uint8_t *b, uint32_t typ, uint32_t *dl)
 {
     for (const uint8_t *a = atrybut(f, b, NULL); a != NULL; a = atrybut(f, b, a)) {
-        uint32_t od = c1_c16(a + 20), cale = c1_c32(a + 4);
-        if (c1_c32(a) != typ || a[8] != 0)
+        uint32_t od = c1_read16(a + 20), cale = c1_read32(a + 4);
+        if (c1_read32(a) != typ || a[8] != 0)
             continue;
-        *dl = c1_c32(a + 16);
+        *dl = c1_read32(a + 16);
         return od <= cale && *dl <= cale - od ? a + od : NULL;
     }
     return NULL;
@@ -85,8 +85,8 @@ static int przebieg(const uint8_t *p, const uint8_t *koniec, uint64_t *ile, int6
     no = p[0] >> 4;
     if (nl < 1 || nl > 8 || no > 8 || koniec - p < 1 + nl + no)
         return -1;
-    *ile = c1_c_le(p + 1, nl);
-    v = c1_c_le(p + 1 + nl, no);
+    *ile = c1_read_le(p + 1, nl);
+    v = c1_read_le(p + 1 + nl, no);
     if (no > 0 && no < 8 && (p[nl + no] & 0x80))
         v |= ~0ull << (8 * no); /* a signed number */
     memcpy(skok, &v, sizeof v);
@@ -98,8 +98,8 @@ static int przebieg(const uint8_t *p, const uint8_t *koniec, uint64_t *ile, int6
  * window, 0: all of the attribute is in it. */
 static int runy(const struct ntfs *f, struct ntfs_strumien *s, const uint8_t *a)
 {
-    const uint8_t *p = a + c1_c16(a + 32), *koniec = a + c1_c32(a + 4);
-    uint64_t vcn = c1_c64(a + 16), ostatni = c1_c64(a + 24), ile;
+    const uint8_t *p = a + c1_read16(a + 32), *koniec = a + c1_read32(a + 4);
+    uint64_t vcn = c1_read64(a + 16), ostatni = c1_read64(a + 24), ile;
     int64_t skok, lcn = 0;
     int r, dziura;
     if (p > koniec)
@@ -125,19 +125,19 @@ static int runy(const struct ntfs *f, struct ntfs_strumien *s, const uint8_t *a)
 /* What the first part of an attribute says of the whole: its size, or its bytes when they are in the record. */
 static int poczatek(struct ntfs *f, struct ntfs_strumien *s, const uint8_t *a)
 {
-    uint32_t dl = c1_c32(a + 4), od = c1_c16(a + 20), flagi = c1_c16(a + 12);
+    uint32_t dl = c1_read32(a + 4), od = c1_read16(a + 20), flagi = c1_read16(a + 12);
     s->windows = s->typ == A_DANE && (flagi & (F_KOMPRESJA | F_SZYFR)) != 0; /* a folder: only what its new files are */
     s->maly = a[8] == 0;
     if (s->maly) {
-        s->rozmiar = s->zapisane = c1_c32(a + 16);
+        s->rozmiar = s->zapisane = c1_read32(a + 16);
         if (od > dl || s->rozmiar > dl - od || s->rozmiar > sizeof s->b)
             return NOSNIK_BLAD_USZKODZONY;
         memcpy(s->b, a + od, (size_t)s->rozmiar);
         return 0;
     }
-    s->rozmiar = c1_c64(a + 48);
-    s->zapisane = c1_c64(a + 56);
-    if (c1_c64(a + 16) != 0 || s->rozmiar > INT64_MAX || s->zapisane > s->rozmiar ||
+    s->rozmiar = c1_read64(a + 48);
+    s->zapisane = c1_read64(a + 56);
+    if (c1_read64(a + 16) != 0 || s->rozmiar > INT64_MAX || s->zapisane > s->rozmiar ||
         (s->rozmiar / f->klaster > f->klastrow && !(flagi & 0x8000))) /* over the volume: only with holes */
         return NOSNIK_BLAD_USZKODZONY;
     return 0;
@@ -147,7 +147,7 @@ static int poczatek(struct ntfs *f, struct ntfs_strumien *s, const uint8_t *a)
 static const uint8_t *czesc(const struct ntfs *f, const struct ntfs_strumien *s, const uint8_t *b, uint64_t vcn)
 {
     for (const uint8_t *a = atrybut(f, b, NULL); a != NULL; a = atrybut(f, b, a))
-        if (c1_c32(a) == s->typ && nazwa_dobra(a, s->indeks) && (a[8] == 0 ? vcn == 0 : c1_c64(a + 16) == vcn))
+        if (c1_read32(a) == s->typ && nazwa_dobra(a, s->indeks) && (a[8] == 0 ? vcn == 0 : c1_read64(a + 16) == vcn))
             return a;
     return NULL;
 }
@@ -182,13 +182,13 @@ static const uint8_t *z_listy(const struct ntfs_strumien *s, int32_t dl, uint64_
     const uint8_t *jest = NULL;
     for (int32_t od = 0; od + 26 <= dl;) {
         const uint8_t *e = lista + od;
-        int32_t n = c1_c16(e + 4);
+        int32_t n = c1_read16(e + 4);
         static const uint8_t i30[8] = { '$', 0, 'I', 0, '3', 0, '0', 0 };
         if (n < 26 || n > dl - od)
             break;
-        if (c1_c32(e) == s->typ && c1_c64(e + 8) <= vcn &&
+        if (c1_read32(e) == s->typ && c1_read64(e + 8) <= vcn &&
             (s->indeks ? e[6] == 4 && e[7] + 8 <= n && memcmp(e + e[7], i30, 8) == 0 : e[6] == 0) &&
-            (jest == NULL || c1_c64(e + 8) >= c1_c64(jest + 8)))
+            (jest == NULL || c1_read64(e + 8) >= c1_read64(jest + 8)))
             jest = e;
         od += n;
     }
@@ -217,8 +217,8 @@ static int okno(struct ntfs *f, struct ntfs_strumien *s, uint64_t vcn, int od_no
         return r > 0 ? 0 : r;
     }
     while ((e = z_listy(s, dl, s->do_)) != NULL && s->n < NTFS_PRZEBIEGOW) {
-        uint64_t od = c1_c64(e + 8), przed = s->do_;
-        if ((r = ntfs_rekord(f, c1_c64(e + 16) & NR_REKORDU, c)) != 0)
+        uint64_t od = c1_read64(e + 8), przed = s->do_;
+        if ((r = ntfs_rekord(f, c1_read64(e + 16) & NR_REKORDU, c)) != 0)
             return r;
         if ((a = czesc(f, s, c, od)) == NULL)
             return NOSNIK_BLAD_USZKODZONY;
@@ -254,16 +254,16 @@ int ntfs_mft_otworz(struct ntfs *f, uint64_t lcn)
     s->typ = A_DANE;
     if (r != 0 || (r = ntfs_poprawki(b, f->rekord, "FILE")) != 0)
         return r;
-    if (c1_c16(b + 20) >= f->rekord || (a = czesc(f, s, b, 0)) == NULL || (r = poczatek(f, s, a)) != 0 || s->maly ||
+    if (c1_read16(b + 20) >= f->rekord || (a = czesc(f, s, b, 0)) == NULL || (r = poczatek(f, s, a)) != 0 || s->maly ||
         s->windows || (r = runy(f, s, a)) < 0)
         return r != 0 ? r : NOSNIK_BLAD_USZKODZONY;
     if ((dl = lista_czytaj(f, b)) < 0)
         return dl;
     while (r == 0 && dl > 0 && (e = z_listy(s, dl, s->do_)) != NULL) { /* a much fragmented one: its further parts */
-        uint64_t od = c1_c64(e + 8), przed = s->do_;
+        uint64_t od = c1_read64(e + 8), przed = s->do_;
         if (od == 0 || od != przed)
             break;
-        if ((r = ntfs_rekord(f, c1_c64(e + 16) & NR_REKORDU, c)) != 0)
+        if ((r = ntfs_rekord(f, c1_read64(e + 16) & NR_REKORDU, c)) != 0)
             return r;
         if ((a = czesc(f, s, c, od)) == NULL || (r = runy(f, s, a)) < 0 || s->do_ == przed)
             return NOSNIK_BLAD_USZKODZONY;

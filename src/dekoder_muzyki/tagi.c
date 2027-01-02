@@ -6,7 +6,7 @@
 #include <string.h>
 
 #include "dekoder_muzyki.h"
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_dokument.h"
 
 enum { POLE_TYTUL, POLE_WYKONAWCA, POLE_ALBUM, POLE_NR, POLE_ROK, POLE_WYKONAWCA_ALBUMU, POLA };
@@ -121,7 +121,7 @@ static void ramki_id3(struct c1_muz_opis *o, char *wa, int wer, int bez_synch, u
     size_t naglowek = wer == 2 ? 6 : 10, i = 0;
     while (i + naglowek <= n && b[i] != 0) {
         uint8_t *r = b + i;
-        size_t dl = wer == 2 ? (size_t)r[3] << 16 | (size_t)r[4] << 8 | r[5] : wer == 3 ? c1_c32be(r + 4) : synchsafe(r + 4);
+        size_t dl = wer == 2 ? (size_t)r[3] << 16 | (size_t)r[4] << 8 | r[5] : wer == 3 ? c1_read32be(r + 4) : synchsafe(r + 4);
         uint8_t fl = wer == 2 ? 0 : r[9];
         uint8_t *d = r + naglowek;
         if (dl > n - i - naglowek)
@@ -176,7 +176,7 @@ size_t muz_id3v2(const uint8_t *p, size_t n, struct c1_muz_opis *o)
         mam = odsynchronizuj(b, mam);
     poczatek = 0;
     if (wer >= 3 && (fl & 0x40) && mam >= 4) { /* the extended header: skipped */
-        size_t r = wer == 3 ? 4 + (size_t)c1_c32be(b) : synchsafe(b);
+        size_t r = wer == 3 ? 4 + (size_t)c1_read32be(b) : synchsafe(b);
         poczatek = r <= mam ? r : mam;
     }
     ramki_id3(o, wa, wer, wer == 4 && (fl & 0x80), b + poczatek, mam - poczatek);
@@ -232,13 +232,13 @@ void muz_vorbis_komentarz(const uint8_t *p, size_t n, struct c1_muz_opis *o)
 {
     char wa[C1_MUZ_TEKST] = "";
     size_t i, ile;
-    if (n < 8 || c1_c32(p) > n - 8)
+    if (n < 8 || c1_read32(p) > n - 8)
         return;
-    i = 4 + (size_t)c1_c32(p); /* the vendor's text: not shown */
-    ile = c1_c32(p + i);
+    i = 4 + (size_t)c1_read32(p); /* the vendor's text: not shown */
+    ile = c1_read32(p + i);
     i += 4;
     for (size_t c = 0; c < ile && i + 4 <= n; c++) {
-        size_t dl = c1_c32(p + i), w;
+        size_t dl = c1_read32(p + i), w;
         i += 4;
         if (dl > n - i)
             break;
@@ -267,7 +267,7 @@ void muz_riff_info(const uint8_t *p, size_t n, struct c1_muz_opis *o)
     char wa[C1_MUZ_TEKST] = "";
     size_t i = 0;
     while (i + 8 <= n) {
-        size_t dl = c1_c32(p + i + 4);
+        size_t dl = c1_read32(p + i + 4);
         if (dl > n - i - 8)
             dl = n - i - 8;
         for (size_t k = 0; k < sizeof POLA_RIFF / sizeof POLA_RIFF[0]; k++)

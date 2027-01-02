@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_wolumin.h"
 #include "c1_zapis.h"
 
@@ -47,19 +47,19 @@ static void fat(uint8_t *b, int typ)
 {
     uint32_t sektorow = (uint32_t)(rozmiar / 512);
     b[0] = 0xeb;
-    c1_z16(b + 11, 512);
+    c1_write16(b + 11, 512);
     b[13] = 1;
-    c1_z16(b + 14, 2);
+    c1_write16(b + 14, 2);
     b[16] = 2;
-    c1_z32(b + 32, sektorow);
+    c1_write32(b + 32, sektorow);
     if (typ == 32) {
-        c1_z32(b + 36, 6);
-        c1_z32(b + 44, 2);
-        c1_z16(b + 48, 1);
+        c1_write32(b + 36, 6);
+        c1_write32(b + 44, 2);
+        c1_write16(b + 48, 1);
     } else { /* FAT16 has at least 4085 clusters: this one lies about its size, the end of it is outside the stick */
-        c1_z16(b + 17, 64);
-        c1_z16(b + 22, 17);
-        c1_z32(b + 32, 2 + 34 + 4 + 4090);
+        c1_write16(b + 17, 64);
+        c1_write16(b + 22, 17);
+        c1_write32(b + 32, 2 + 34 + 4 + 4090);
     }
 }
 
@@ -68,21 +68,21 @@ static void exfat(uint8_t *b)
     uint8_t *k = dane + 32 * 512; /* cluster 2: the root folder; 3: the map; 4: the letters */
     memcpy(b + 3, "EXFAT   ", 8);
     b[0] = 0xeb;
-    c1_z32(b + 80, 24);
-    c1_z32(b + 84, 8);
-    c1_z32(b + 88, 32);
-    c1_z32(b + 92, (uint32_t)(rozmiar / 512) - 32);
-    c1_z32(b + 96, 2);
+    c1_write32(b + 80, 24);
+    c1_write32(b + 84, 8);
+    c1_write32(b + 88, 32);
+    c1_write32(b + 92, (uint32_t)(rozmiar / 512) - 32);
+    c1_write32(b + 96, 2);
     b[108] = 9;
     b[110] = 1;
-    c1_z32(dane + 24 * 512 + 16, 0xffffffff);
+    c1_write32(dane + 24 * 512 + 16, 0xffffffff);
     memset(k, 0, 64);
     k[0] = 0x81;
-    c1_z32(k + 20, 3);
-    c1_z64(k + 24, 128);
+    c1_write32(k + 20, 3);
+    c1_write64(k + 24, 128);
     k[32] = 0x82;
-    c1_z32(k + 52, 4);
-    c1_z64(k + 56, 2);
+    c1_write32(k + 52, 4);
+    c1_write64(k + 56, 2);
     memset(k + 1024, 0, 2); /* one letter, itself; its sum: 0 */
 }
 

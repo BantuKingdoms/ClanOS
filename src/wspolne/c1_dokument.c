@@ -4,23 +4,23 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_uslugi.h"
 
 void c1_dok_wpis_zapisz(const struct c1_dok_wpis *w, uint8_t b[C1_DOK_WPIS_BAJTY])
 {
     memset(b, 0, C1_DOK_WPIS_BAJTY);
-    c1_z32(b, w->id);
-    c1_z32(b + 4, w->rodzic);
+    c1_write32(b, w->id);
+    c1_write32(b + 4, w->rodzic);
     b[8] = w->rodzaj;
     b[9] = w->typ;
     b[10] = w->pochodzenie;
     b[11] = w->tworca;
-    c1_z32(b + 12, w->generacja);
-    c1_z64(b + 16, w->rozmiar);
-    c1_z64(b + 24, (uint64_t)w->utworzono);
-    c1_z64(b + 32, (uint64_t)w->zmieniono);
-    c1_z64(b + 40, (uint64_t)w->kosz);
+    c1_write32(b + 12, w->generacja);
+    c1_write64(b + 16, w->rozmiar);
+    c1_write64(b + 24, (uint64_t)w->utworzono);
+    c1_write64(b + 32, (uint64_t)w->zmieniono);
+    c1_write64(b + 40, (uint64_t)w->kosz);
     memcpy(b + 48, w->nazwa, strnlen(w->nazwa, C1_DOK_NAZWA - 1));
 }
 
@@ -28,17 +28,17 @@ int c1_dok_wpis_czytaj(const uint8_t b[C1_DOK_WPIS_BAJTY], struct c1_dok_wpis *w
 {
     size_t n = strnlen((const char *)b + 48, C1_DOK_NAZWA), i;
     memset(w, 0, sizeof *w);
-    w->id = c1_c32(b);
-    w->rodzic = c1_c32(b + 4);
+    w->id = c1_read32(b);
+    w->rodzic = c1_read32(b + 4);
     w->rodzaj = b[8];
     w->typ = b[9];
     w->pochodzenie = b[10];
     w->tworca = b[11];
-    w->generacja = c1_c32(b + 12);
-    w->rozmiar = c1_c64(b + 16);
-    w->utworzono = (int64_t)c1_c64(b + 24);
-    w->zmieniono = (int64_t)c1_c64(b + 32);
-    w->kosz = (int64_t)c1_c64(b + 40);
+    w->generacja = c1_read32(b + 12);
+    w->rozmiar = c1_read64(b + 16);
+    w->utworzono = (int64_t)c1_read64(b + 24);
+    w->zmieniono = (int64_t)c1_read64(b + 32);
+    w->kosz = (int64_t)c1_read64(b + 40);
     for (i = n; i < C1_DOK_NAZWA; i++)
         if (b[48 + i] != 0)
             n = C1_DOK_NAZWA; /* bytes after the NUL: refused below */
@@ -59,9 +59,9 @@ int c1_dok_wpis_czytaj(const uint8_t b[C1_DOK_WPIS_BAJTY], struct c1_dok_wpis *w
 void c1_dok_lista_naglowek(int n, uint32_t w_koszu, uint8_t buf[C1_DOK_LISTA_NAGL])
 {
     memcpy(buf, "K1D1", 4);
-    c1_z32(buf + 4, (uint32_t)n);
-    c1_z32(buf + 8, w_koszu);
-    c1_z32(buf + 12, 0);
+    c1_write32(buf + 4, (uint32_t)n);
+    c1_write32(buf + 8, w_koszu);
+    c1_write32(buf + 12, 0);
 }
 
 size_t c1_dok_lista_zapisz(const struct c1_dok_wpis *w, int n, uint32_t w_koszu, uint8_t *buf)
@@ -84,11 +84,11 @@ int c1_dok_lista_czytaj(const uint8_t *buf, size_t dl, struct c1_dok_wpis *w, in
     static uint32_t numery[C1_DOK_MAKS];
     uint32_t n;
     int i;
-    if (dl < C1_DOK_LISTA_NAGL || memcmp(buf, "K1D1", 4) != 0 || c1_c32(buf + 12) != 0)
+    if (dl < C1_DOK_LISTA_NAGL || memcmp(buf, "K1D1", 4) != 0 || c1_read32(buf + 12) != 0)
         return -1;
-    n = c1_c32(buf + 4);
+    n = c1_read32(buf + 4);
     if (n > C1_DOK_MAKS || (int)n > maks || dl != C1_DOK_LISTA_NAGL + (size_t)n * C1_DOK_WPIS_BAJTY ||
-        c1_c32(buf + 8) > C1_DOK_MAKS)
+        c1_read32(buf + 8) > C1_DOK_MAKS)
         return -1;
     for (i = 0; i < (int)n; i++) {
         if (c1_dok_wpis_czytaj(buf + C1_DOK_LISTA_NAGL + (size_t)i * C1_DOK_WPIS_BAJTY, &w[i]) != 0)
@@ -99,7 +99,7 @@ int c1_dok_lista_czytaj(const uint8_t *buf, size_t dl, struct c1_dok_wpis *w, in
     for (i = 1; i < (int)n; i++)
         if (numery[i] == numery[i - 1])
             return -1;
-    *w_koszu = c1_c32(buf + 8);
+    *w_koszu = c1_read32(buf + 8);
     return (int)n;
 }
 

@@ -7,7 +7,7 @@
 
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_komunikat.h"
 #include "c1_ogloszenie.h"
 
@@ -34,22 +34,22 @@ int sklep0215_czytaj(const uint8_t *b, size_t n, struct sklep0215 *s)
 {
     uint32_t i;
     memset(s, 0, sizeof *s);
-    if (n < SKLEP0215_NAGLOWEK + 64 || n > SKLEP0215_BAJTY_MAKS || memcmp(b, "K1K1", 4) != 0 || c1_c32(b + 4) != 1)
+    if (n < SKLEP0215_NAGLOWEK + 64 || n > SKLEP0215_BAJTY_MAKS || memcmp(b, "K1K1", 4) != 0 || c1_read32(b + 4) != 1)
         goto zle;
-    s->wersja = c1_c32(b + 8);
-    s->n = c1_c32(b + 12);
-    s->podpisano = c1_c64(b + 16);
+    s->wersja = c1_read32(b + 8);
+    s->n = c1_read32(b + 12);
+    s->podpisano = c1_read64(b + 16);
     memcpy(s->klucz_id, b + 24, 8);
     memcpy(s->baza, b + 32, 32);
-    s->dl = c1_c32(b + 64);
+    s->dl = c1_read32(b + 64);
     if (s->wersja == 0 || s->wersja > 0xffffffu || s->n > SKLEP0215_MAKS || s->podpisano == 0 ||
         s->dl != SKLEP0215_NAGLOWEK + s->n * SKLEP0215_WPIS || (size_t)s->dl + 64 != n || !zera(b, 68, SKLEP0215_NAGLOWEK))
         goto zle;
     for (i = 0; i < s->n; i++) {
         const uint8_t *p = b + SKLEP0215_NAGLOWEK + (size_t)i * SKLEP0215_WPIS;
         struct sklep0215_wpis *w = &s->w[i];
-        w->nr = c1_c32(p);
-        w->dl = c1_c32(p + 4);
+        w->nr = c1_read32(p);
+        w->dl = c1_read32(p + 4);
         if (w->dl == 0 || w->dl > SKLEP0215_LINIA_MAKS)
             goto zle;
         memcpy(w->linia, p + 8, w->dl);
@@ -73,17 +73,17 @@ size_t sklep0215_zbuduj(struct sklep0215 *s, uint8_t *b, size_t maks)
             return 0;
     memset(b, 0, dl);
     memcpy(b, "K1K1", 4);
-    c1_z32(b + 4, 1);
-    c1_z32(b + 8, s->wersja);
-    c1_z32(b + 12, s->n);
-    c1_z64(b + 16, s->podpisano);
+    c1_write32(b + 4, 1);
+    c1_write32(b + 8, s->wersja);
+    c1_write32(b + 12, s->n);
+    c1_write64(b + 16, s->podpisano);
     memcpy(b + 24, s->klucz_id, 8);
     memcpy(b + 32, s->baza, 32);
-    c1_z32(b + 64, (uint32_t)dl);
+    c1_write32(b + 64, (uint32_t)dl);
     for (i = 0; i < s->n; i++) {
         uint8_t *p = b + SKLEP0215_NAGLOWEK + (size_t)i * SKLEP0215_WPIS;
-        c1_z32(p, s->w[i].nr);
-        c1_z32(p + 4, s->w[i].dl);
+        c1_write32(p, s->w[i].nr);
+        c1_write32(p + 4, s->w[i].dl);
         memcpy(p + 8, s->w[i].linia, s->w[i].dl);
     }
     s->dl = (uint32_t)dl;

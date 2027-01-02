@@ -9,7 +9,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_io.h"
 #include "c1_komunikat.h"
 #include "raport.h"
@@ -64,7 +64,7 @@ static int wolne(struct fat *f, uint32_t *k, uint32_t ile)
         if (r != 0)
             return r;
         for (i = 0; i + bajtow <= dl && n < ile; i += bajtow) {
-            uint32_t v = bajtow == 2 ? c1_c16(b + i) : c1_c32(b + i) & 0x0fffffffu;
+            uint32_t v = bajtow == 2 ? c1_read16(b + i) : c1_read32(b + i) & 0x0fffffffu;
             nr = (uint32_t)((od + i) / bajtow);
             if (v == 0)
                 k[n++] = nr;
@@ -84,10 +84,10 @@ static int ustaw(struct fat *f, const struct raport_zapis *z, uint32_t k, uint32
     if (bajtow == 4) {
         if ((r = czytaj(f, f->start + f->fat_od + od, b, 4)) != 0)
             return r;
-        v = (c1_c32(b) & 0xf0000000u) | (v & 0x0fffffffu);
-        c1_z32(b, v);
+        v = (c1_read32(b) & 0xf0000000u) | (v & 0x0fffffffu);
+        c1_write32(b, v);
     } else {
-        c1_z16(b, (uint16_t)v);
+        c1_write16(b, (uint16_t)v);
     }
     for (i = 0; i < f->n_fat; i++)
         if ((r = pisz(f, z, f->start + f->fat_od + i * f->fat_bajty + od, b, bajtow)) != 0)
@@ -204,21 +204,21 @@ int raport_fat(struct fat *f, const struct raport_zapis *z, const uint8_t *dane,
     if (nr > 0)
         e[7] = (uint8_t)('0' + nr);
     e[11] = ATR_ARCHIWUM;
-    c1_z16(e + 14, (uint16_t)czas);         /* created */
-    c1_z16(e + 16, (uint16_t)(czas >> 16));
-    c1_z16(e + 18, (uint16_t)(czas >> 16)); /* last access: the date */
-    c1_z16(e + 20, f->typ == 32 ? (uint16_t)(k[0] >> 16) : 0);
-    c1_z16(e + 22, (uint16_t)czas);         /* written */
-    c1_z16(e + 24, (uint16_t)(czas >> 16));
-    c1_z16(e + 26, (uint16_t)k[0]);
-    c1_z32(e + 28, n);
+    c1_write16(e + 14, (uint16_t)czas);         /* created */
+    c1_write16(e + 16, (uint16_t)(czas >> 16));
+    c1_write16(e + 18, (uint16_t)(czas >> 16)); /* last access: the date */
+    c1_write16(e + 20, f->typ == 32 ? (uint16_t)(k[0] >> 16) : 0);
+    c1_write16(e + 22, (uint16_t)czas);         /* written */
+    c1_write16(e + 24, (uint16_t)(czas >> 16));
+    c1_write16(e + 26, (uint16_t)k[0]);
+    c1_write32(e + 28, n);
     if ((r = pisz(f, z, kz.wolny, e, WPIS)) != 0 || (r = zatwierdz(z)) != 0)
         return r;
     /* 4. FSInfo: free clusters and the next free one "unknown" (allowed; Windows and fsck count them again) */
     if (f->typ == 32 && f->fsinfo != 0) {
         uint8_t s[8];
         uint64_t od = f->start + (uint64_t)f->fsinfo * f->sektor;
-        if (czytaj(f, od, blok, 512) == 0 && c1_c32(blok) == 0x41615252u && c1_c32(blok + 484) == 0x61417272u) {
+        if (czytaj(f, od, blok, 512) == 0 && c1_read32(blok) == 0x41615252u && c1_read32(blok + 484) == 0x61417272u) {
             memset(s, 0xff, sizeof s);
             if (pisz(f, z, od + 488, s, sizeof s) != 0 || zatwierdz(z) != 0)
                 return 0; /* the file is there; the hint only stays stale */

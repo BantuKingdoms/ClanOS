@@ -4,7 +4,7 @@
  * segment at a time to the head; `rezerwa` segments stay free for it, so it can always finish one. The spis (spis.c)
  * is written at the start of a new head now and then, so that opening reads little. */
 #include "magazyn_wew.h"
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 
 #include <string.h>
 #include <time.h>
@@ -53,18 +53,18 @@ uint64_t f2_pojemnosc_blokow(const struct c1_magazyn *m)
 static void ad_meta(const struct c1_magazyn *m, uint32_t odc, uint32_t poz, uint32_t bloki, uint8_t ad[36])
 {
     memcpy(ad, m->uuid, 16);
-    c1_z32(ad + 16, odc);
-    c1_z64(ad + 20, m->gen_odc[odc]);
-    c1_z32(ad + 28, poz);
-    c1_z32(ad + 32, bloki);
+    c1_write32(ad + 16, odc);
+    c1_write64(ad + 20, m->gen_odc[odc]);
+    c1_write32(ad + 28, poz);
+    c1_write32(ad + 32, bloki);
 }
 
 void f2_zamknij(struct c1_magazyn *m, uint32_t odc, uint32_t poz, uint32_t dl)
 {
     uint32_t bloki = f2_bloki(dl);
     uint8_t ad[36];
-    c1_z32(bufor, bloki);
-    c1_z32(bufor + 4, 0);
+    c1_write32(bufor, bloki);
+    c1_write32(bufor + 4, 0);
     m->d->losowe(bufor + 8, 24);
     ad_meta(m, odc, poz, bloki, ad);
     szyfr_zamknij(bufor + R2_META, bufor + 32, m->klucz, bufor + 8, ad, sizeof ad, bufor + R2_META, R2_META_DL);
@@ -79,7 +79,7 @@ static int meta_dobra(const uint8_t *t, uint32_t bloki, struct f2_meta *w)
     uint32_t i, n;
     w->typ = t[0];
     w->wl = (uint16_t)(t[2] | (t[3] << 8));
-    w->dl = c1_c32(t + 4);
+    w->dl = c1_read32(t + 4);
     w->bloki = bloki;
     memcpy(w->nazwa, t + 16, C1_MAG_NAZWA);
     if (w->typ < TYP_OBIEKT || w->typ > TYP_SPIS || t[1] != 0 || w->dl > C1_MAG_MAKS_DANYCH ||
@@ -102,8 +102,8 @@ int f2_czytaj_meta(struct c1_magazyn *m, uint32_t odc, uint32_t poz, uint32_t ko
         return C1_MAG_HASLO;
     if (m->d->czytaj(m->d, f2_blok(m, odc, poz), bufor, 1) != 0)
         return C1_MAG_IO;
-    bloki = c1_c32(bufor);
-    if (bloki == 0 || bloki > MAG_BUFOR_BLOKOW || c1_c32(bufor + 4) != 0 || (uint64_t)poz + bloki > koniec)
+    bloki = c1_read32(bufor);
+    if (bloki == 0 || bloki > MAG_BUFOR_BLOKOW || c1_read32(bufor + 4) != 0 || (uint64_t)poz + bloki > koniec)
         return C1_MAG_USZKODZONY;
     ad_meta(m, odc, poz, bloki, ad);
     if (szyfr_otworz(bufor + R2_META, bufor + 32, m->klucz, bufor + 8, ad, sizeof ad, bufor + R2_META, R2_META_DL) != 0 ||
@@ -344,8 +344,8 @@ int f2_dopisz(struct c1_magazyn *m, uint8_t typ, uint16_t wl, const char nazwa[C
     t[0] = typ;
     t[2] = (uint8_t)wl;
     t[3] = (uint8_t)(wl >> 8);
-    c1_z32(t + 4, dl);
-    c1_z64(t + 8, (uint64_t)time(NULL));
+    c1_write32(t + 4, dl);
+    c1_write64(t + 8, (uint64_t)time(NULL));
     memcpy(t + 16, nazwa, C1_MAG_NAZWA);
     if (dl > 0)
         memcpy(bufor + R2_NAGL, dane, dl);

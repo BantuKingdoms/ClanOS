@@ -11,7 +11,7 @@
 
 #include "c1_gpt.h"
 #include "gpt_czytaj.h"
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_mapa.h"
 #include "c1_test_host.h"
 
@@ -88,10 +88,10 @@ static const char *rodzaje(const struct c1_mapa_dysk *d)
 static void popraw_crc(uint8_t *o, uint32_t sektor, uint64_t lba_naglowka)
 {
     uint8_t *n = o + lba_naglowka * sektor;
-    uint64_t wpisy = c1_c64(n + 72);
-    c1_z32(n + 88, c1_crc32(o + wpisy * sektor, c1_c32(n + 80) * c1_c32(n + 84)));
-    c1_z32(n + 16, 0);
-    c1_z32(n + 16, c1_crc32(n, c1_c32(n + 12)));
+    uint64_t wpisy = c1_read64(n + 72);
+    c1_write32(n + 88, c1_crc32(o + wpisy * sektor, c1_read32(n + 80) * c1_read32(n + 84)));
+    c1_write32(n + 16, 0);
+    c1_write32(n + 16, c1_crc32(n, c1_read32(n + 12)));
 }
 
 static void obcy_system(const char *kat)
@@ -128,19 +128,19 @@ static void obcy_system(const char *kat)
     EXPECT(d.stan == C1_MAPA_USZKODZONA && d.n == 0);
     /* two partitions overlap (MSR ends inside Windows), CRCs right: only the whole disk */
     memcpy(kopia.b, o.b, o.n);
-    c1_z64(kopia.b + 2 * 512 + 128 + 40, 239616 + 10);
+    c1_write64(kopia.b + 2 * 512 + 128 + 40, 239616 + 10);
     popraw_crc(kopia.b, 512, 1);
     d = mapa(&kopia, 512);
     EXPECT(d.stan == C1_MAPA_USZKODZONA);
     /* a partition past the usable range (into the second copy's entries) */
     memcpy(kopia.b, o.b, o.n);
-    c1_z64(kopia.b + 2 * 512 + 3 * 128 + 40, ost - 1);
+    c1_write64(kopia.b + 2 * 512 + 3 * 128 + 40, ost - 1);
     popraw_crc(kopia.b, 512, 1);
     d = mapa(&kopia, 512);
     EXPECT(d.stan == C1_MAPA_USZKODZONA);
     /* a header that says its entries lie over the partitions */
     memcpy(kopia.b, o.b, o.n);
-    c1_z64(kopia.b + 512 + 72, 4096);
+    c1_write64(kopia.b + 512 + 72, 4096);
     popraw_crc(kopia.b, 512, 1);
     d = mapa(&kopia, 512);
     EXPECT(d.stan == C1_MAPA_GPT && d.flagi == C1_MAPA_FL_KOPIA); /* the first refused, the second read */
@@ -209,11 +209,11 @@ static void tablica_c1(uint32_t sektor)
     EXPECT(d.c[0].rodzaj == C1_CZ_C1_EFI && d.c[0].od == u.efi_od && c1_mapa_mib(d.c[0].dl, sektor) == C1_GPT_EFI_MIB);
     EXPECT(d.c[1].rodzaj == C1_CZ_C1_DANE && d.c[1].od == u.dane_od && d.c[1].nr == 2);
     /* a name longer than "C1-EFI" (C1-EFIX) is not C1's */
-    c1_z16(wpisy + 56 + 12, 'X');
+    c1_write16(wpisy + 56 + 12, 'X');
     memcpy(o.b + 2 * sektor, wpisy, sizeof wpisy);
-    c1_z32(o.b + sektor + 88, c1_crc32(wpisy, sizeof wpisy));
-    c1_z32(o.b + sektor + 16, 0);
-    c1_z32(o.b + sektor + 16, c1_crc32(o.b + sektor, 92));
+    c1_write32(o.b + sektor + 88, c1_crc32(wpisy, sizeof wpisy));
+    c1_write32(o.b + sektor + 16, 0);
+    c1_write32(o.b + sektor + 16, c1_crc32(o.b + sektor, 92));
     d = mapa(&o, sektor);
     EXPECT(d.stan == C1_MAPA_GPT && (d.flagi & C1_MAPA_FL_KOPIA) && d.c[0].rodzaj == C1_CZ_EFI);
     free(o.b);

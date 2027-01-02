@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_dekoder.h"
 #include "c1_dokument.h"
 
@@ -39,7 +39,7 @@ static size_t koniec(const uint8_t *d, size_t n)
     if (n < KONIEC_DL)
         return n;
     for (size_t i = n - KONIEC_DL + 1; i-- > od;)
-        if (podpis(d + i, 5, 6) && c1_c16(d + i + 20) <= n - i - KONIEC_DL)
+        if (podpis(d + i, 5, 6) && c1_read16(d + i + 20) <= n - i - KONIEC_DL)
             return i;
     return n;
 }
@@ -47,14 +47,14 @@ static size_t koniec(const uint8_t *d, size_t n)
 /* The entry of the central directory at `s` (whole, named as ours) → its file. */
 static int wyjmij(const uint8_t *d, size_t n, const uint8_t *s, uint8_t **plik, size_t *dl)
 {
-    uint32_t zn = c1_c32(s + 20), cn = c1_c32(s + 24), lok = c1_c32(s + 42);
-    int metoda = c1_c16(s + 10), r;
+    uint32_t zn = c1_read32(s + 20), cn = c1_read32(s + 24), lok = c1_read32(s + 42);
+    int metoda = c1_read16(s + 10), r;
     size_t od;
-    if ((c1_c16(s + 8) & 1) != 0 || (metoda != 0 && metoda != 8) || cn == 0 || cn > DOKUMENT_PODGLAD_MAKS)
+    if ((c1_read16(s + 8) & 1) != 0 || (metoda != 0 && metoda != 8) || cn == 0 || cn > DOKUMENT_PODGLAD_MAKS)
         return C1_DEK_BLAD_FORMAT;
     if (lok > n || n - lok < LOKALNY_DL || !podpis(d + lok, 3, 4))
         return C1_DEK_BLAD_USZKODZONY;
-    od = (size_t)lok + LOKALNY_DL + c1_c16(d + lok + 26) + c1_c16(d + lok + 28);
+    od = (size_t)lok + LOKALNY_DL + c1_read16(d + lok + 26) + c1_read16(d + lok + 28);
     if (od > n || zn > n - od || (metoda == 0 && zn != cn))
         return C1_DEK_BLAD_USZKODZONY;
     if ((*plik = malloc(cn)) == NULL)
@@ -65,7 +65,7 @@ static int wyjmij(const uint8_t *d, size_t n, const uint8_t *s, uint8_t **plik, 
     } else {
         r = wuffs_rozpakuj(d + od, zn, *plik, cn);
     }
-    if (r == 0 && wuffs_crc32(*plik, cn) != c1_c32(s + 16))
+    if (r == 0 && wuffs_crc32(*plik, cn) != c1_read32(s + 16))
         r = C1_DEK_BLAD_USZKODZONY;
     if (r != 0) {
         free(*plik);
@@ -84,18 +84,18 @@ int dokument_podglad(const uint8_t *d, size_t n, uint8_t **plik, size_t *dl)
     *dl = 0;
     if (k == n)
         return C1_DEK_BLAD_USZKODZONY;
-    wpisow = c1_c16(d + k + 10);
-    i = c1_c32(d + k + 16);
+    wpisow = c1_read16(d + k + 10);
+    i = c1_read32(d + k + 16);
     for (unsigned w = 0; w < wpisow; w++) { /* always forward: at most 65535 steps */
         size_t nl;
         if (i > k || k - i < SPIS_DL || !podpis(d + i, 1, 2))
             return C1_DEK_BLAD_USZKODZONY;
-        nl = c1_c16(d + i + 28);
+        nl = c1_read16(d + i + 28);
         if (k - i - SPIS_DL < nl)
             return C1_DEK_BLAD_USZKODZONY;
         if (nasza_nazwa(d + i + SPIS_DL, nl))
             return wyjmij(d, n, d + i, plik, dl);
-        i += SPIS_DL + nl + c1_c16(d + i + 30) + c1_c16(d + i + 32);
+        i += SPIS_DL + nl + c1_read16(d + i + 30) + c1_read16(d + i + 32);
     }
     return C1_DEK_BLAD_FORMAT;
 }

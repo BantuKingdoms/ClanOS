@@ -1,6 +1,6 @@
 /* C1 — the release announcement. See c1_ogloszenie.h. */
 #include "c1_ogloszenie.h"
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_komunikat.h"
 
 #include <string.h>
@@ -103,38 +103,38 @@ int c1_ogloszenie_czytaj(const uint8_t *b, size_t n, struct c1_ogloszenie *o)
     size_t p = C1_OGL_NAGLOWEK;
     uint32_t i;
     memset(o, 0, sizeof *o);
-    if (n < C1_OGL_NAGLOWEK + 64 || n > C1_OGL_MAKS || memcmp(b, "K1O1", 4) != 0 || (c1_c32(b + 4) != 1 && c1_c32(b + 4) != 2))
+    if (n < C1_OGL_NAGLOWEK + 64 || n > C1_OGL_MAKS || memcmp(b, "K1O1", 4) != 0 || (c1_read32(b + 4) != 1 && c1_read32(b + 4) != 2))
         goto zle;
-    o->format = c1_c32(b + 4);
-    o->podpisano = c1_c64(b + 96);
-    o->wersja = c1_c32(b + 8);
-    o->flagi = c1_c32(b + 12);
+    o->format = c1_read32(b + 4);
+    o->podpisano = c1_read64(b + 96);
+    o->wersja = c1_read32(b + 8);
+    o->flagi = c1_read32(b + 12);
     memcpy(o->wydanie, b + 16, 16);
-    o->paczka_bajty = c1_c64(b + 32);
-    o->czas = c1_c64(b + 40);
+    o->paczka_bajty = c1_read64(b + 32);
+    o->czas = c1_read64(b + 40);
     memcpy(o->sha256, b + 48, 32);
     memcpy(o->klucz_id, b + 80, 8);
-    o->n = c1_c32(b + 88);
-    o->dl = c1_c32(b + 92);
+    o->n = c1_read32(b + 88);
+    o->dl = c1_read32(b + 92);
     if (o->wersja == 0 || o->wersja > 0xffffffu || !flagi_dobre(o->flagi, o->format) || o->paczka_bajty == 0 ||
         o->paczka_bajty > C1_OGL_PACZKA_MAKS || o->n > C1_OGL_OPISOW_MAKS || (size_t)o->dl + 64 != n ||
-        (o->format == 2) != (o->podpisano != 0) || !c1_same_zera(b + 104, C1_OGL_NAGLOWEK - 104))
+        (o->format == 2) != (o->podpisano != 0) || !c1_all_zero(b + 104, C1_OGL_NAGLOWEK - 104))
         goto zle;
     for (i = 0; i < o->n; i++) {
         struct c1_ogl_opis *d = &o->opis[i];
         size_t z;
         if (o->dl - p < 12)
             goto zle;
-        d->wersja = c1_c32(b + p);
-        d->rodzaj = c1_c32(b + p + 4);
-        d->dl = c1_c32(b + p + 8);
+        d->wersja = c1_read32(b + p);
+        d->rodzaj = c1_read32(b + p + 4);
+        d->dl = c1_read32(b + p + 8);
         p += 12;
         if (d->dl > C1_OGL_TEKST_MAKS || o->dl - p < d->dl)
             goto zle;
         memcpy(d->tekst, b + p, d->dl);
         d->tekst[d->dl] = '\0';
         z = (d->dl + 3u) & ~3u;
-        if (o->dl - p < z || !c1_same_zera(b + p + d->dl, z - d->dl))
+        if (o->dl - p < z || !c1_all_zero(b + p + d->dl, z - d->dl))
             goto zle;
         p += z;
     }
@@ -161,26 +161,26 @@ size_t c1_ogloszenie_zbuduj(struct c1_ogloszenie *o, uint8_t *b, size_t maks)
         size_t z = (d->dl + 3u) & ~3u;
         if (p + 12 + z + 64 > maks || p + 12 + z + 64 > C1_OGL_MAKS)
             return 0;
-        c1_z32(b + p, d->wersja);
-        c1_z32(b + p + 4, d->rodzaj);
-        c1_z32(b + p + 8, d->dl);
+        c1_write32(b + p, d->wersja);
+        c1_write32(b + p + 4, d->rodzaj);
+        c1_write32(b + p + 8, d->dl);
         memset(b + p + 12, 0, z);
         memcpy(b + p + 12, d->tekst, d->dl);
         p += 12 + z;
     }
     o->dl = (uint32_t)p;
     memcpy(b, "K1O1", 4);
-    c1_z32(b + 4, format);
-    c1_z64(b + 96, format == 2 ? o->podpisano : 0);
-    c1_z32(b + 8, o->wersja);
-    c1_z32(b + 12, o->flagi);
+    c1_write32(b + 4, format);
+    c1_write64(b + 96, format == 2 ? o->podpisano : 0);
+    c1_write32(b + 8, o->wersja);
+    c1_write32(b + 12, o->flagi);
     memcpy(b + 16, o->wydanie, 16);
-    c1_z64(b + 32, o->paczka_bajty);
-    c1_z64(b + 40, o->czas);
+    c1_write64(b + 32, o->paczka_bajty);
+    c1_write64(b + 40, o->czas);
     memcpy(b + 48, o->sha256, 32);
     memcpy(b + 80, o->klucz_id, 8);
-    c1_z32(b + 88, o->n);
-    c1_z32(b + 92, o->dl);
+    c1_write32(b + 88, o->n);
+    c1_write32(b + 92, o->dl);
     return p;
 }
 

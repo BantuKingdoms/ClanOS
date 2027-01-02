@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "magazyn_wew.h"
 #include "monocypher.h"
 
@@ -20,12 +20,12 @@ static int zera_od(const uint8_t *b, uint32_t od)
 /* Fields every format has in the same place (format 1, 0.5.6–0.8.1, too — gone since 0.10.0). */
 static void wspolne_czytaj(const uint8_t *b, struct naglowek *n)
 {
-    n->flagi = c1_c32(b + 12);
+    n->flagi = c1_read32(b + 12);
     memcpy(n->uuid, b + 16, 16);
-    n->generacja = c1_c64(b + 32);
-    n->bloki = c1_c64(b + 40);
-    n->argon_kib = c1_c32(b + 52);
-    n->argon_przejscia = c1_c32(b + 56);
+    n->generacja = c1_read64(b + 32);
+    n->bloki = c1_read64(b + 40);
+    n->argon_kib = c1_read32(b + 52);
+    n->argon_przejscia = c1_read32(b + 56);
     memcpy(n->sol, b + 80, 16);
     memcpy(n->owiniety, b + OWINIETY, OWINIETY_DL);
 }
@@ -59,22 +59,22 @@ static int ogon_dobry(const struct naglowek *n)
 static int czytaj2(const uint8_t *b, uint64_t bloki_dysk, struct naglowek *n)
 {
     uint32_t c;
-    n->odcinek = c1_c32(b + 48);
-    n->n_odcinkow = c1_c32(b + 60);
-    n->licznik_gen = c1_c64(b + 64);
-    n->spis_bloki = c1_c32(b + 72);
-    n->spis_wpisow = c1_c32(b + 76);
-    n->n_ogona = c1_c32(b + 168);
+    n->odcinek = c1_read32(b + 48);
+    n->n_odcinkow = c1_read32(b + 60);
+    n->licznik_gen = c1_read64(b + 64);
+    n->spis_bloki = c1_read32(b + 72);
+    n->spis_wpisow = c1_read32(b + 76);
+    n->n_ogona = c1_read32(b + 168);
     if (!wspolne_dobre(n, bloki_dysk) || n->odcinek < 64 || n->odcinek > 64 * MAG_BUFOR_BLOKOW ||
         n->n_odcinkow < 4 || n->n_odcinkow > C1_MAG_MAKS_ODCINKOW ||
         n->bloki != 2 + (uint64_t)n->n_odcinkow * n->odcinek || n->licznik_gen == 0 || n->n_ogona == 0 ||
-        n->n_ogona > C1_MAG_OGON || c1_c32(b + 172) != 0 || n->spis_wpisow > C1_MAG_MAKS_OBIEKTOW ||
+        n->n_ogona > C1_MAG_OGON || c1_read32(b + 172) != 0 || n->spis_wpisow > C1_MAG_MAKS_OBIEKTOW ||
         (n->spis_bloki == 0 && n->spis_wpisow != 0))
         return -1;
     for (c = 0; c < n->n_ogona; c++) {
-        n->ogon[c].odcinek = c1_c32(b + OGON_POLE + 16 * c);
-        n->ogon[c].koniec = c1_c32(b + OGON_POLE + 16 * c + 4);
-        n->ogon[c].gen = c1_c64(b + OGON_POLE + 16 * c + 8);
+        n->ogon[c].odcinek = c1_read32(b + OGON_POLE + 16 * c);
+        n->ogon[c].koniec = c1_read32(b + OGON_POLE + 16 * c + 4);
+        n->ogon[c].gen = c1_read64(b + OGON_POLE + 16 * c + 8);
     }
     if (!ogon_dobry(n) || n->spis_bloki > n->ogon[0].koniec)
         return -1;
@@ -83,7 +83,7 @@ static int czytaj2(const uint8_t *b, uint64_t bloki_dysk, struct naglowek *n)
 
 int naglowek_stary(const uint8_t *b)
 {
-    return memcmp(b, MAGIA, 8) == 0 && c1_c32(b + 8) == WERSJA1;
+    return memcmp(b, MAGIA, 8) == 0 && c1_read32(b + 8) == WERSJA1;
 }
 
 int naglowek_czytaj(const uint8_t *b, uint64_t bloki_dysk, struct naglowek *n)
@@ -91,7 +91,7 @@ int naglowek_czytaj(const uint8_t *b, uint64_t bloki_dysk, struct naglowek *n)
     memset(n, 0, sizeof *n);
     if (memcmp(b, MAGIA, 8) != 0)
         return -1;
-    n->wersja = c1_c32(b + 8);
+    n->wersja = c1_read32(b + 8);
     wspolne_czytaj(b, n);
     return n->wersja == WERSJA2 ? czytaj2(b, bloki_dysk, n) : -1;
 }
@@ -107,25 +107,25 @@ void naglowek_zbuduj(const struct c1_magazyn *m, uint8_t *b)
     uint8_t kn[32];
     memset(b, 0, C1_MAG_BLOK);
     memcpy(b, MAGIA, 8);
-    c1_z32(b + 8, WERSJA2);
-    c1_z32(b + 12, m->haslo ? FLAGA_HASLO : 0);
+    c1_write32(b + 8, WERSJA2);
+    c1_write32(b + 12, m->haslo ? FLAGA_HASLO : 0);
     memcpy(b + 16, m->uuid, 16);
-    c1_z64(b + 32, m->generacja);
-    c1_z32(b + 52, m->argon_kib);
-    c1_z32(b + 56, m->argon_przejscia);
+    c1_write64(b + 32, m->generacja);
+    c1_write32(b + 52, m->argon_kib);
+    c1_write32(b + 56, m->argon_przejscia);
     memcpy(b + 80, m->sol, 16);
     memcpy(b + OWINIETY, m->owiniety, OWINIETY_DL);
-    c1_z64(b + 40, 2 + (uint64_t)m->n_odcinkow * m->odcinek);
-    c1_z32(b + 48, m->odcinek);
-    c1_z32(b + 60, m->n_odcinkow);
-    c1_z64(b + 64, m->licznik_gen);
-    c1_z32(b + 72, m->spis_bloki);
-    c1_z32(b + 76, m->spis_wpisow);
-    c1_z32(b + 168, m->n_ogona);
+    c1_write64(b + 40, 2 + (uint64_t)m->n_odcinkow * m->odcinek);
+    c1_write32(b + 48, m->odcinek);
+    c1_write32(b + 60, m->n_odcinkow);
+    c1_write64(b + 64, m->licznik_gen);
+    c1_write32(b + 72, m->spis_bloki);
+    c1_write32(b + 76, m->spis_wpisow);
+    c1_write32(b + 168, m->n_ogona);
     for (uint32_t c = 0; c < m->n_ogona; c++) {
-        c1_z32(b + OGON_POLE + 16 * c, m->ogon[c].odcinek);
-        c1_z32(b + OGON_POLE + 16 * c + 4, m->ogon[c].koniec);
-        c1_z64(b + OGON_POLE + 16 * c + 8, m->ogon[c].gen);
+        c1_write32(b + OGON_POLE + 16 * c, m->ogon[c].odcinek);
+        c1_write32(b + OGON_POLE + 16 * c + 4, m->ogon[c].koniec);
+        c1_write64(b + OGON_POLE + 16 * c + 8, m->ogon[c].gen);
     }
     klucz_naglowka(m->klucz, kn);
     crypto_blake2b_keyed(b + NAGLOWEK_MAC, 16, kn, 32, b, NAGLOWEK_MAC);
@@ -173,9 +173,9 @@ void ad_owiniecia(const uint8_t uuid[16], const uint8_t sol[16], uint32_t flagi,
 {
     memcpy(ad, uuid, 16);
     memcpy(ad + 16, sol, 16);
-    c1_z32(ad + 32, flagi);
-    c1_z32(ad + 36, kib);
-    c1_z32(ad + 40, przejscia);
+    c1_write32(ad + 32, flagi);
+    c1_write32(ad + 36, kib);
+    c1_write32(ad + 40, przejscia);
 }
 
 int owin(struct c1_magazyn *m, const char *haslo)

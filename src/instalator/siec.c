@@ -17,7 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_kanal.h"
 #include "c1_klucz.h"
 #include "c1_io.h"
@@ -511,7 +511,7 @@ static int sklep(int test)
                    (unsigned long long)((teraz - s.podpisano) / 86400u), C1_OGL_WAZNE / 86400u);
         return C1_INST_BLAD_STARSZA;
     }
-    c1_z64(t, teraz);
+    c1_write64(t, teraz);
     if (c1_pisz_calosc(FD_OGL, t, sizeof t, 0) != 0 || c1_pisz_calosc(FD_OGL, b, (size_t)m, sizeof t) != 0)
         return C1_INST_BLAD_ARG;
     c1_log(TAG, "katalog Sklepu: %zd B, %u aplikacji, podpis i format poprawne", m, s.n);

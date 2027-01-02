@@ -14,7 +14,7 @@
 #include "c1_gpt.h"
 #include "gpt_czytaj.h"
 #include "gpt_obok.h"
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_mapa.h"
 #include "c1_okno_zapisu.h"
 #include "c1_test_host.h"

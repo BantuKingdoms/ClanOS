@@ -6,7 +6,7 @@
 
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 #include "c1_fat.h"
 
 #define ATR_UKRYTY 0x02
@@ -37,18 +37,18 @@ int exfat_otworz_w(struct exfat *f, const struct c1_nosnik *n, uint64_t start)
         return r == NOSNIK_BLAD_ODCZYT ? r : NOSNIK_BLAD_FORMAT;
     ps = b[108];
     pk = b[109];
-    if (b[0] != 0xeb || memcmp(b + 3, "EXFAT   ", 8) != 0 || !c1_same_zera(b + 11, 53) || b[510] != 0x55 || b[511] != 0xaa ||
+    if (b[0] != 0xeb || memcmp(b + 3, "EXFAT   ", 8) != 0 || !c1_all_zero(b + 11, 53) || b[510] != 0x55 || b[511] != 0xaa ||
         ps < 9 || ps > 12 || pk > 25 - ps || b[110] < 1 || b[110] > 2)
         return NOSNIK_BLAD_FORMAT;
-    fat_od = c1_c32(b + 80);
-    fat_dl = c1_c32(b + 84);
-    dane_od = c1_c32(b + 88);
+    fat_od = c1_read32(b + 80);
+    fat_dl = c1_read32(b + 84);
+    dane_od = c1_read32(b + 88);
     f->start = start;
     f->sektor = 1u << ps;
     f->klaster = 1u << (ps + pk);
-    f->klastrow = c1_c32(b + 92);
-    f->korzen = c1_c32(b + 96);
-    if (b[110] == 2 && (c1_c16(b + 106) & 1)) /* two FATs (TexFAT): the second is the active one */
+    f->klastrow = c1_read32(b + 92);
+    f->korzen = c1_read32(b + 96);
+    if (b[110] == 2 && (c1_read16(b + 106) & 1)) /* two FATs (TexFAT): the second is the active one */
         fat_od += fat_dl;
     f->fat_od = (uint64_t)fat_od * f->sektor;
     f->dane_od = (uint64_t)dane_od * f->sektor;
@@ -79,7 +79,7 @@ int exfat_nastepny(struct exfat *f, uint32_t k, uint32_t *nast)
         f->bufor_od = blok;
         f->bufor_jest = 1;
     }
-    v = c1_c32(f->bufor + (od - blok));
+    v = c1_read32(f->bufor + (od - blok));
     if (v == 0xffffffffu)
         return 0;
     if (!poprawny(f, v)) /* free, bad, or beyond the volume */
@@ -172,7 +172,7 @@ int exfat_zestaw_nazwa(const struct exfat_zestaw *z, uint16_t nazwa[255])
         const uint8_t *c = z->e[2 + i / 15];
         if (c[0] != EXFAT_T_NAZWA)
             return -1;
-        nazwa[i] = c1_c16(c + 2 + 2 * (i % 15));
+        nazwa[i] = c1_read16(c + 2 + 2 * (i % 15));
     }
     return znakow;
 }
@@ -180,14 +180,14 @@ int exfat_zestaw_nazwa(const struct exfat_zestaw *z, uint16_t nazwa[255])
 struct exfat_plik exfat_zestaw_plik(const struct exfat_zestaw *z)
 {
     const uint8_t *s = z->e[1];
-    return (struct exfat_plik){ c1_c32(s + 20), (s[1] & EXFAT_CIAGLY) != 0, c1_c64(s + 24), c1_c64(s + 8) };
+    return (struct exfat_plik){ c1_read32(s + 20), (s[1] & EXFAT_CIAGLY) != 0, c1_read64(s + 24), c1_read64(s + 8) };
 }
 
 /* A whole set into `w`: 0 when it is to be shown (not hidden, not of the system, with its stream and name). */
 static int z_zestawu(const struct exfat *f, const struct exfat_zestaw *z, struct exfat_wpis *w)
 {
     const uint8_t *p = z->e[0];
-    uint16_t atr = c1_c16(p + 4), nazwa[255];
+    uint16_t atr = c1_read16(p + 4), nazwa[255];
     int znakow, przes = (int8_t)(p[23] << 1) / 2; /* the offset from UTC: 7 bits with a sign, quarters of an hour */
     memset(w, 0, sizeof *w);
     if ((atr & (ATR_UKRYTY | ATR_SYSTEMOWY)) || (znakow = exfat_zestaw_nazwa(z, nazwa)) < 0)
@@ -195,7 +195,7 @@ static int z_zestawu(const struct exfat *f, const struct exfat_zestaw *z, struct
     w->polozenie = z->gdzie[0];
     w->folder = (atr & EXFAT_ATR_FOLDER) != 0;
     w->plik = exfat_zestaw_plik(z);
-    w->czas = fat_czas(c1_c16(p + 12), c1_c16(p + 14));
+    w->czas = fat_czas(c1_read16(p + 12), c1_read16(p + 14));
     if (w->czas != 0 && (p[23] & 0x80)) {
         w->czas -= przes * 900;
         w->czas_utc = 1;
@@ -241,7 +241,7 @@ int exfat_etykieta(struct exfat *f, char out[C1_DOK_NAZWA])
         if (e[1] == 0 || e[1] > 11)
             return 0;
         for (int i = 0; i < e[1]; i++)
-            z[i] = c1_c16(e + 2 + 2 * i);
+            z[i] = c1_read16(e + 2 + 2 * i);
         fat_nazwa_dluga(z, e[1], out);
         return 0;
     }

@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "c1_bajty.h"
+#include "c1_bytes.h"
 
 #define X_OPIS(n, nr_, nazwa_, rodz_, prof_, w_, h_, kl_, pl_, d_)                                            \
     [nr_] = { .nr = nr_, .nazwa = nazwa_, .rodzina = C1_FILMY_RODZ_##rodz_, .profil_va = prof_, .maks_w = w_,    \
@@ -77,7 +77,7 @@ static int obraz_h264(const struct c1_h264_obraz *o, const struct c1_filmy_film 
         return 0;
     return w(o->pic_init_qp_minus26, -26, 25) && w(o->pic_init_qs_minus26, -26, 25) &&
            w(o->chroma_qp_index_offset, -12, 12) && w(o->second_chroma_qp_index_offset, -12, 12) &&
-           c1_same_zera(o->zarezerwowane, sizeof o->zarezerwowane);
+           c1_all_zero(o->zarezerwowane, sizeof o->zarezerwowane);
 }
 
 static int macierz_h264(const struct c1_h264_macierz *m)
@@ -157,7 +157,7 @@ static int naglowek(const uint8_t *p, size_t n, const struct c1_filmy_film *f, s
     memcpy(&g, p, sizeof g);
     if (g.wersja != C1_FILMY_WERSJA || g.kodek != (uint32_t)f->kodek || g.plasterki < 1 || g.plasterki > k->plasterki ||
         g.dane < 1 || g.dane > k->dane || (g.flagi & ~C1_FILMY_FL_MACIERZ) != 0 ||
-        !c1_same_zera((const uint8_t *)g.zarezerwowane, sizeof g.zarezerwowane))
+        !c1_all_zero((const uint8_t *)g.zarezerwowane, sizeof g.zarezerwowane))
         return 0;
     c1_filmy_czesci(p, c);
     return (uint64_t)c->dane + g.dane == n;
