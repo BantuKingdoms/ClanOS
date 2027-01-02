@@ -31,6 +31,13 @@ from english_dictionary import C_KEYWORDS, LIBC_RESERVED, PROTECT
 from english_concepts import (CONCEPTS, OVERRIDES, SENSITIVE, PHRASES,
                               PL_WORDS, PL, TEXT_EXT)
 
+# Reviewed identifiers with different meanings must never share a target.
+OVERRIDES = {**OVERRIDES,
+ "C1_KOM_WYLACZ":"C1_MESSAGE_POWER_ACTION","C1_KOM_WYLACZANIE":"C1_MESSAGE_POWERING_DOWN",
+ "C1_POWIAD_MAKS":"C1_NOTIFICATION_MAX_BYTES","C1_POW_MAKS":"C1_SURFACES_PER_CLIENT_MAX",
+ "C1_SKALA_H":"C1_UI_SCALE_H","C1_SKALUJ_H":"C1_IMAGE_RESIZE_H",
+ "KANALOW":"VAULT_WRITE_CHANNELS_LIMIT","KANALY":"BLUETOOTH_TEST_CHANNELS_LIMIT"}
+
 def build():
     m, amb = {}, set()
     for eng, forms in CONCEPTS:
